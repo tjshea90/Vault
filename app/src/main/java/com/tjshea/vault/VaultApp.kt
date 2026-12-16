@@ -42,6 +42,8 @@ class VaultApp : Application() {
         private set
 
     private val lockListeners = CopyOnWriteArraySet<() -> Unit>()
+    private val changeListeners = CopyOnWriteArraySet<() -> Unit>()
+    private val changedRunnable = Runnable { for (l in changeListeners) l() }
     private var started = 0
     /** Set just before Vault opens another app (a player, the picker) on purpose. */
     @Volatile var externalLaunch = false
@@ -87,6 +89,8 @@ class VaultApp : Application() {
             main.removeCallbacks(saveRunnable)
             main.postDelayed(saveRunnable, 1500)
             VaultProvider.notifyChanged(this)
+            main.removeCallbacks(changedRunnable)
+            main.postDelayed(changedRunnable, 250)
         }
         vault = v
         VaultProvider.notifyRoots(this)
@@ -102,6 +106,9 @@ class VaultApp : Application() {
         VaultProvider.notifyRoots(this)
         for (l in lockListeners) main.post(l)
     }
+
+    fun addChangeListener(l: () -> Unit) { changeListeners.add(l) }
+    fun removeChangeListener(l: () -> Unit) { changeListeners.remove(l) }
 
     fun addLockListener(l: () -> Unit) { lockListeners.add(l) }
     fun removeLockListener(l: () -> Unit) { lockListeners.remove(l) }

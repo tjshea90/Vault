@@ -7,3 +7,6 @@ keystore.properties
 .idea/
 *.iml
 captures/
+tools/*/build/
+tools/*/.gradle/
+.kotlin/

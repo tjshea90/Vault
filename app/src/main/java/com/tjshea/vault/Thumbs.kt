@@ -59,6 +59,7 @@ object Thumbs {
 
     private fun show(iv: ImageView, b: Bitmap) {
         iv.imageTintList = null
+        iv.setPadding(0, 0, 0, 0)
         iv.scaleType = ImageView.ScaleType.CENTER_CROP
         iv.setImageBitmap(b)
     }

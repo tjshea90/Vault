@@ -1,0 +1,780 @@
+package com.tjshea.vault
+
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.ActionMode
+import android.view.Gravity
+import android.view.Menu
+import android.view.MenuItem
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.widget.AbsListView
+import android.widget.BaseAdapter
+import android.widget.Button
+import android.widget.GridView
+import android.widget.HorizontalScrollView
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.SearchView
+import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import com.tjshea.vault.core.Entry
+import com.tjshea.vault.core.RecoveryCode
+import com.tjshea.vault.core.Vault
+import com.tjshea.vault.core.isInside
+import com.tjshea.vault.core.parentOf
+
+/** The vault, shown and used like a file manager. */
+class MainActivity : Activity() {
+    companion object {
+        private const val REQ_FILES = 11
+        private const val REQ_TREE_IN = 12
+        private const val REQ_TREE_OUT = 13
+    }
+
+    private val app get() = VaultApp.app
+    private val settings get() = app.settings
+
+    private lateinit var browser: View
+    private lateinit var grid: GridView
+    private lateinit var crumbs: LinearLayout
+    private lateinit var crumbScroll: HorizontalScrollView
+    private lateinit var empty: View
+    private lateinit var emptyText: TextView
+    private lateinit var pasteBar: View
+    private lateinit var pasteText: TextView
+    private lateinit var fab: ImageButton
+    private lateinit var lockView: View
+    private lateinit var pad: PinPad
+
+    private var dir = ""
+    private var query: String? = null
+    private var items: List<Entry> = emptyList()
+    private var searchItem: MenuItem? = null
+    private var mode: ActionMode? = null
+    private var clip: List<String>? = null
+    private var clipMove = false
+    /** What the next folder pick is for. */
+    private var pendingExport: List<String>? = null
+    private var pendingExportMove = false
+    private var backCallback: Any? = null
+    private var progress: Ui.Progress? = null
+
+    private val adapter = Adapter()
+    private val onLock: () -> Unit = { showLock() }
+    private val onChange: () -> Unit = { if (app.vault != null) refresh() }
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        if (!app.isSetUp()) {
+            startActivity(Intent(this, SetupActivity::class.java))
+            finish()
+            return
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        setContentView(R.layout.activity_main)
+        setActionBar(findViewById(R.id.toolbar))
+
+        browser = findViewById(R.id.browser)
+        grid = findViewById(R.id.grid)
+        crumbs = findViewById(R.id.crumbs)
+        crumbScroll = findViewById(R.id.crumbScroll)
+        empty = findViewById(R.id.empty)
+        emptyText = findViewById(R.id.emptyText)
+        pasteBar = findViewById(R.id.pasteBar)
+        pasteText = findViewById(R.id.pasteText)
+        fab = findViewById(R.id.fab)
+        lockView = findViewById(R.id.lock)
+
+        val root = findViewById<View>(R.id.root)
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                v.setPadding(b.left, b.top, b.right, b.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+            }
+            insets
+        }
+
+        grid.adapter = adapter
+        grid.choiceMode = AbsListView.CHOICE_MODE_MULTIPLE_MODAL
+        grid.setMultiChoiceModeListener(Selection())
+        grid.setOnItemClickListener { _, _, pos, _ -> items.getOrNull(pos)?.let { open(it) } }
+        applyView()
+
+        fab.setOnClickListener { addMenu() }
+        findViewById<Button>(R.id.pasteCancel).setOnClickListener { clip = null; updatePasteBar() }
+        findViewById<Button>(R.id.pasteHere).setOnClickListener { paste() }
+
+        pad = PinPad(lockView) { pin -> tryUnlock(pin) }
+        pad.forgot.setOnClickListener { Unlock.forgot(this) }
+
+        dir = state?.getString("dir") ?: settings.lastDir
+        app.addLockListener(onLock)
+        app.addChangeListener(onChange)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        app.removeLockListener(onLock)
+        app.removeChangeListener(onChange)
+    }
+
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putString("dir", dir)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (app.vault == null) showLock() else { hideLock(); refresh() }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        settings.lastDir = dir
+    }
+
+    // ------------------------------------------------------------ lock
+
+    private fun showLock() {
+        mode?.finish()
+        searchItem?.collapseActionView()
+        lockView.visibility = View.VISIBLE
+        browser.visibility = View.INVISIBLE
+        fab.visibility = View.GONE
+        pad.clear()
+        pad.busy = false
+        pad.title.text = "Enter your PIN"
+        pad.msg.text = ""
+        items = emptyList()
+        adapter.notifyDataSetChanged()
+        updateBack()
+    }
+
+    private fun hideLock() {
+        lockView.visibility = View.GONE
+        browser.visibility = View.VISIBLE
+        fab.visibility = View.VISIBLE
+    }
+
+    private fun tryUnlock(pin: String) {
+        pad.busy = true
+        pad.msg.text = "Opening…"
+        Unlock.withPin(pin) { err ->
+            pad.busy = false
+            pad.clear()
+            if (err == null) {
+                pad.msg.text = ""
+                hideLock()
+                if (app.vault?.isDir(dir) != true) dir = ""
+                refresh()
+                app.vault?.let { v -> if (v.unreadable > 0) toast("${v.unreadable} stored files could not be read") }
+            } else {
+                pad.msg.text = err
+                pad.shake()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ listing
+
+    private fun refresh() {
+        val v = app.vault ?: return
+        if (!v.isDir(dir)) dir = parentOf(dir).let { p -> if (v.isDir(p)) p else "" }
+        val q = query
+        items = if (!q.isNullOrBlank()) Files.sorted(v.search(q), settings.sort) else Files.sorted(v.children(dir), settings.sort)
+        adapter.notifyDataSetChanged()
+        val name = if (!q.isNullOrBlank()) "Search" else if (dir.isEmpty()) getString(R.string.app_name) else dir.substringAfterLast('/')
+        actionBar?.title = name
+        actionBar?.subtitle = when (items.size) { 0 -> null; 1 -> "1 item"; else -> "${items.size} items" }
+        empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+        emptyText.text = when {
+            !q.isNullOrBlank() -> "Nothing matches \"$q\""
+            dir.isEmpty() -> "Your vault is empty.\nTap + to move files or folders in."
+            else -> "This folder is empty"
+        }
+        buildCrumbs(q)
+        updatePasteBar()
+        updateBack()
+    }
+
+    private fun buildCrumbs(q: String?) {
+        crumbs.removeAllViews()
+        if (!q.isNullOrBlank()) { addCrumb("Results in the whole vault", null, true); return }
+        addCrumb(getString(R.string.root_title), "", dir.isEmpty())
+        if (dir.isNotEmpty()) {
+            val parts = dir.split('/')
+            for (i in parts.indices) {
+                crumbs.addView(ImageView(this).apply {
+                    setImageResource(R.drawable.ic_chevron)
+                    alpha = 0.6f
+                }, LinearLayout.LayoutParams(dp(18), dp(18)))
+                addCrumb(parts[i], parts.subList(0, i + 1).joinToString("/"), i == parts.size - 1)
+            }
+        }
+        crumbScroll.post { crumbScroll.fullScroll(View.FOCUS_RIGHT) }
+    }
+
+    private fun addCrumb(label: String, path: String?, last: Boolean) {
+        val t = TextView(this).apply {
+            text = label
+            textSize = 14f
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), 0, dp(10), 0)
+            setTextColor(getColor(if (last) R.color.primary else R.color.text2))
+            if (last) typeface = Typeface.DEFAULT_BOLD
+            setBackgroundResource(R.drawable.crumb_bg)
+            if (path != null && !last) setOnClickListener { go(path) }
+        }
+        crumbs.addView(t, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
+    }
+
+    private fun go(path: String) {
+        mode?.finish()
+        if (query != null) searchItem?.collapseActionView()
+        dir = path
+        refresh()
+        grid.setSelection(0)
+    }
+
+    private fun applyView() {
+        if (settings.grid) {
+            grid.numColumns = GridView.AUTO_FIT
+            grid.columnWidth = dp(124)
+        } else {
+            grid.numColumns = 1
+        }
+        grid.adapter = adapter
+    }
+
+    private inner class Adapter : BaseAdapter() {
+        override fun getCount() = items.size
+        override fun getItem(p: Int) = items[p]
+        override fun getItemId(p: Int) = p.toLong()
+        override fun getViewTypeCount() = 2
+        override fun getItemViewType(p: Int) = if (settings.grid) 1 else 0
+        override fun hasStableIds() = false
+
+        override fun getView(p: Int, convert: View?, parent: ViewGroup): View {
+            val isGrid = settings.grid
+            val v = convert ?: layoutInflater.inflate(if (isGrid) R.layout.cell_grid else R.layout.row_list, parent, false)
+            val icon = v.findViewById<ImageView>(R.id.icon)
+            val name = v.findViewById<TextView>(R.id.name)
+            val info = v.findViewById<TextView>(R.id.info)
+            val e = items[p]
+            name.text = e.name
+            val where = if (query != null && e.parent.isNotEmpty()) " · in ${e.parent.substringAfterLast('/')}" else ""
+            info.text = if (e.isDir) {
+                val n = app.vault?.children(e.path)?.size ?: 0
+                (if (n == 1) "1 item" else "$n items") + where
+            } else if (isGrid) Files.size(e.size) else "${Files.size(e.size)} · ${Files.date(e.modified)}$where"
+            val kind = Files.kind(e)
+            Thumbs.load(e, icon) {
+                icon.scaleType = ImageView.ScaleType.FIT_CENTER
+                val pad = if (isGrid) dp(26) else dp(10)
+                icon.setPadding(pad, pad, pad, pad)
+                icon.setImageResource(kind.icon)
+                icon.imageTintList = ColorStateList.valueOf(getColor(kind.color))
+            }
+            return v
+        }
+    }
+
+    // ------------------------------------------------------------ open
+
+    private fun open(e: Entry) {
+        if (e.isDir) { go(e.path); return }
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(VaultProvider.uriOf(e.path), Files.mime(e.name))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        launchExternal(intent, e)
+    }
+
+    private fun openWith(e: Entry) {
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(VaultProvider.uriOf(e.path), Files.mime(e.name))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        launchExternal(Intent.createChooser(intent, "Open ${e.name} with"), e)
+    }
+
+    private fun launchExternal(intent: Intent, e: Entry) {
+        app.externalLaunch = true
+        try {
+            startActivity(intent)
+        } catch (x: ActivityNotFoundException) {
+            app.externalLaunch = false
+            val ext = Files.ext(e.name)
+            Ui.message(this, "No app to open it", if (ext.isEmpty()) "No app on this tablet opens this file." else "No app on this tablet opens .$ext files. Install one (for example a video player or a PDF reader) and try again.")
+        }
+    }
+
+    // ------------------------------------------------------------ menus
+
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        menuInflater.inflate(R.menu.main, menu)
+        val s = menu.findItem(R.id.m_search)
+        searchItem = s
+        val sv = s.actionView as SearchView
+        sv.queryHint = "Search the vault"
+        sv.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
+            override fun onQueryTextSubmit(q: String): Boolean { sv.clearFocus(); return true }
+            override fun onQueryTextChange(q: String): Boolean {
+                if (query != null) { query = q; refresh() }
+                return true
+            }
+        })
+        s.setOnActionExpandListener(object : MenuItem.OnActionExpandListener {
+            override fun onMenuItemActionExpand(item: MenuItem): Boolean { query = ""; refresh(); return true }
+            override fun onMenuItemActionCollapse(item: MenuItem): Boolean { query = null; refresh(); return true }
+        })
+        return true
+    }
+
+    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        val g = settings.grid
+        menu.findItem(R.id.m_view)?.apply {
+            setIcon(if (g) R.drawable.ic_list else R.drawable.ic_grid)
+            title = if (g) "List view" else "Grid view"
+        }
+        return super.onPrepareOptionsMenu(menu)
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (app.vault == null) return true
+        when (item.itemId) {
+            R.id.m_view -> { settings.grid = !settings.grid; applyView(); invalidateOptionsMenu(); refresh() }
+            R.id.m_sort -> sortDialog()
+            R.id.m_new_folder -> newFolder()
+            R.id.m_select_all -> { for (i in items.indices) grid.setItemChecked(i, true) }
+            R.id.m_export_all -> exportAsk(app.vault!!.children("").map { it.path }, everything = true)
+            R.id.m_settings -> settingsDialog()
+            R.id.m_lock -> app.lock()
+            else -> return super.onOptionsItemSelected(item)
+        }
+        return true
+    }
+
+    private fun sortDialog() {
+        val names = arrayOf("Name (A to Z)", "Name (Z to A)", "Newest first", "Oldest first", "Largest first", "Smallest first", "Type")
+        Ui.dialog(this).setTitle("Sort by").setSingleChoiceItems(names, settings.sort) { d, which ->
+            settings.sort = which
+            d.dismiss()
+            refresh()
+        }.show()
+    }
+
+    private fun newFolder() {
+        Ui.input(this, "New folder", hint = "Folder name", okText = "Create") { name ->
+            if (name.isEmpty()) return@input
+            val v = app.vault ?: return@input
+            val d = dir
+            app.io.execute {
+                val r = runCatching { v.mkdir(d, name) }
+                app.main.post { r.exceptionOrNull()?.let { toast(it.message ?: "Could not make the folder") }; refresh() }
+            }
+        }
+    }
+
+    private fun addMenu() {
+        val pm = PopupMenu(this, fab)
+        pm.menu.add(0, 1, 0, "Move files in")
+        pm.menu.add(0, 2, 1, "Move a folder in")
+        pm.menu.add(0, 3, 2, "New folder")
+        pm.setOnMenuItemClickListener {
+            when (it.itemId) {
+                1 -> pickFiles()
+                2 -> pickTree(REQ_TREE_IN)
+                3 -> newFolder()
+            }
+            true
+        }
+        pm.show()
+    }
+
+    private fun pickFiles() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        startPicker(i, REQ_FILES)
+    }
+
+    private fun pickTree(req: Int) {
+        startPicker(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), req)
+    }
+
+    private fun startPicker(i: Intent, req: Int) {
+        app.externalLaunch = true
+        try { startActivityForResult(i, req) } catch (e: ActivityNotFoundException) { app.externalLaunch = false; toast("The file picker is not available") }
+    }
+
+    @Deprecated("Framework activity result")
+    override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+        super.onActivityResult(req, res, data)
+        if (res != RESULT_OK || data == null) { pendingExport = null; return }
+        when (req) {
+            REQ_FILES -> {
+                val uris = ArrayList<Uri>()
+                data.clipData?.let { c -> for (i in 0 until c.itemCount) uris.add(c.getItemAt(i).uri) }
+                if (uris.isEmpty()) data.data?.let { uris.add(it) }
+                if (uris.isNotEmpty()) importAsk(uris.size.let { if (it == 1) "1 file" else "$it files" }) { move ->
+                    val target = dir
+                    runJob("Moving into Vault", if (move) "Moved into Vault" else "Copied into Vault") { v, job ->
+                        Transfers(contentResolver, v, settings.treeUri).importUris(uris, target, move, job)
+                    }
+                }
+            }
+            REQ_TREE_IN -> {
+                val tree = data.data ?: return
+                importAsk("this folder and everything in it") { move ->
+                    val target = dir
+                    runJob("Moving into Vault", if (move) "Moved into Vault" else "Copied into Vault") { v, job ->
+                        Transfers(contentResolver, v, settings.treeUri).importTree(tree, target, move, job)
+                    }
+                }
+            }
+            REQ_TREE_OUT -> {
+                val tree = data.data ?: return
+                val paths = pendingExport ?: return
+                val move = pendingExportMove
+                pendingExport = null
+                runJob(if (move) "Moving out of Vault" else "Saving copies", if (move) "Moved out of Vault" else "Copies saved") { v, job ->
+                    Transfers(contentResolver, v, settings.treeUri).export(paths, tree, move, job)
+                }
+            }
+        }
+    }
+
+    private fun importAsk(what: String, go: (Boolean) -> Unit) {
+        Ui.dialog(this).setTitle("Move into Vault?")
+            .setMessage("Move $what into ${if (dir.isEmpty()) "Vault" else dir.substringAfterLast('/')}? Each original is removed only after its copy in the vault is checked.")
+            .setPositiveButton("Move") { _, _ -> go(true) }
+            .setNeutralButton("Copy, keep originals") { _, _ -> go(false) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun exportAsk(paths: List<String>, everything: Boolean = false) {
+        if (paths.isEmpty()) { toast("The vault is empty"); return }
+        val what = if (everything) "everything" else if (paths.size == 1) "\"${paths[0].substringAfterLast('/')}\"" else "${paths.size} items"
+        Ui.dialog(this).setTitle("Move out of Vault")
+            .setMessage("Pick a folder for $what. Files are written back as normal files, checked, and only then removed from the vault (or kept, if you save copies).")
+            .setPositiveButton("Move out") { _, _ -> pendingExport = paths; pendingExportMove = true; pickTree(REQ_TREE_OUT) }
+            .setNeutralButton("Save copies") { _, _ -> pendingExport = paths; pendingExportMove = false; pickTree(REQ_TREE_OUT) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ------------------------------------------------------------ jobs
+
+    /** Runs a long job with a progress dialog and the screen kept on, then says how it went. */
+    private fun runJob(title: String, doneWord: String, work: (Vault, Job) -> Unit) {
+        val v = app.vault ?: return
+        val job = Job(title)
+        val p = Ui.Progress(this, title) { job.cancelled = true }
+        progress = p
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        var error: Throwable? = null
+        var finished = false
+        val tick = object : Runnable {
+            override fun run() {
+                if (finished) return
+                p.text.text = job.current.ifEmpty { "Getting ready…" }
+                if (job.totalItems > 0) p.sub.text = "${minOf(job.doneItems + 1, job.totalItems)} of ${job.totalItems} · ${Files.size(job.doneBytes)} of ${Files.size(job.totalBytes)}"
+                if (job.totalBytes > 0) {
+                    p.bar.isIndeterminate = false
+                    p.bar.progress = (job.doneBytes * 1000 / job.totalBytes).toInt().coerceIn(0, 1000)
+                }
+                app.main.postDelayed(this, 250)
+            }
+        }
+        app.main.post(tick)
+        app.jobs.execute {
+            try { work(v, job) } catch (t: Throwable) { error = t }
+            app.main.post {
+                finished = true
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                runCatching { p.dialog.dismiss() }
+                progress = null
+                refresh()
+                report(job, doneWord, error)
+            }
+        }
+    }
+
+    private fun report(job: Job, doneWord: String, error: Throwable?) {
+        if (isFinishing) return
+        val ok = job.doneItems - job.failed.size
+        val lines = ArrayList<String>()
+        if (error != null) lines.add(error.message ?: "Something went wrong")
+        if (job.cancelled) lines.add("Stopped. What was finished stays done; nothing is half-moved.")
+        if (job.stoppedForSpace) lines.add("Stopped because the storage is full. Free some space and try again; nothing was lost.")
+        if (job.kept.isNotEmpty()) lines.add("These are safely in the vault, but their originals could not be removed, so delete them yourself:\n" + job.kept.take(15).joinToString("\n") { "• $it" } + if (job.kept.size > 15) "\n…and ${job.kept.size - 15} more" else "")
+        if (job.failed.isNotEmpty()) lines.add("Not done:\n" + job.failed.take(15).joinToString("\n") { "• $it" } + if (job.failed.size > 15) "\n…and ${job.failed.size - 15} more" else "")
+        if (lines.isEmpty()) toast("$doneWord: ${if (ok == 1) "1 file" else "$ok files"}")
+        else Ui.message(this, "$doneWord: ${if (ok == 1) "1 file" else "$ok files"}", lines.joinToString("\n\n"))
+    }
+
+    // ------------------------------------------------------------ selection
+
+    private fun selected(): List<Entry> {
+        val out = ArrayList<Entry>()
+        val c = grid.checkedItemPositions ?: return out
+        for (i in 0 until c.size()) if (c.valueAt(i)) items.getOrNull(c.keyAt(i))?.let { out.add(it) }
+        return out
+    }
+
+    private inner class Selection : AbsListView.MultiChoiceModeListener {
+        override fun onCreateActionMode(m: ActionMode, menu: Menu): Boolean {
+            mode = m
+            m.menuInflater.inflate(R.menu.selection, menu)
+            fab.visibility = View.GONE
+            return true
+        }
+        override fun onPrepareActionMode(m: ActionMode, menu: Menu): Boolean {
+            val one = grid.checkedItemCount == 1
+            menu.findItem(R.id.s_rename).isVisible = one
+            menu.findItem(R.id.s_info).isVisible = one
+            menu.findItem(R.id.s_open_with).isVisible = one && selected().firstOrNull()?.isDir == false
+            return true
+        }
+        override fun onItemCheckedStateChanged(m: ActionMode, position: Int, id: Long, checked: Boolean) {
+            m.title = "${grid.checkedItemCount} selected"
+            m.invalidate()
+        }
+        override fun onActionItemClicked(m: ActionMode, item: MenuItem): Boolean {
+            val sel = selected()
+            if (sel.isEmpty()) return true
+            when (item.itemId) {
+                R.id.s_all -> { for (i in items.indices) grid.setItemChecked(i, true); return true }
+                R.id.s_copy, R.id.s_move -> {
+                    clip = sel.map { it.path }
+                    clipMove = item.itemId == R.id.s_move
+                    updatePasteBar()
+                }
+                R.id.s_delete -> deleteAsk(sel)
+                R.id.s_rename -> rename(sel[0])
+                R.id.s_export -> exportAsk(sel.map { it.path })
+                R.id.s_open_with -> openWith(sel[0])
+                R.id.s_info -> info(sel[0])
+            }
+            m.finish()
+            return true
+        }
+        override fun onDestroyActionMode(m: ActionMode) {
+            mode = null
+            if (app.vault != null) fab.visibility = View.VISIBLE
+        }
+    }
+
+    private fun updatePasteBar() {
+        val c = clip
+        if (c == null || app.vault == null || query != null) { pasteBar.visibility = View.GONE; return }
+        pasteBar.visibility = View.VISIBLE
+        val n = if (c.size == 1) "1 item" else "${c.size} items"
+        val blocked = clipMove && c.any { it == dir || isInside(dir, it) }
+        pasteText.text = if (blocked) "A folder cannot go inside itself" else "${if (clipMove) "Move" else "Copy"} $n here"
+        findViewById<Button>(R.id.pasteHere).isEnabled = !blocked
+    }
+
+    private fun paste() {
+        val c = clip ?: return
+        val move = clipMove
+        val target = dir
+        clip = null
+        updatePasteBar()
+        runJob(if (move) "Moving" else "Copying", if (move) "Moved" else "Copied") { v, job ->
+            job.totalItems = c.size
+            job.totalBytes = if (move) 0 else c.sumOf { p -> v.entry(p)?.let { e -> if (e.isDir) v.descendants(e.path).sumOf { it.size } else e.size } ?: 0L }
+            job.current = if (c.size == 1) c[0].substringAfterLast('/') else "${c.size} items"
+            if (move) job.doneItems = v.move(c, target)
+            else job.doneItems = v.copy(c, target, { n -> job.add(n) }, { job.cancelled })
+        }
+    }
+
+    private fun deleteAsk(sel: List<Entry>) {
+        val what = if (sel.size == 1) "\"${sel[0].name}\"" else "${sel.size} items"
+        val folders = sel.any { it.isDir }
+        Ui.confirm(this, "Delete $what?", "This removes ${if (folders) "them and everything inside" else if (sel.size == 1) "it" else "them"} for good. There is no bin.", "Delete", danger = true) {
+            val v = app.vault ?: return@confirm
+            app.io.execute {
+                val r = runCatching { v.delete(sel.map { it.path }) }
+                app.main.post { r.exceptionOrNull()?.let { toast(it.message ?: "Could not delete") }; refresh() }
+            }
+        }
+    }
+
+    private fun rename(e: Entry) {
+        Ui.input(this, "Rename", initial = e.name, selectStem = !e.isDir, okText = "Rename") { name ->
+            if (name.isEmpty() || name == e.name) return@input
+            val v = app.vault ?: return@input
+            app.io.execute {
+                val r = runCatching { v.rename(e.path, name) }
+                app.main.post { r.exceptionOrNull()?.let { toast(it.message ?: "Could not rename") }; refresh() }
+            }
+        }
+    }
+
+    private fun info(e: Entry) {
+        val v = app.vault ?: return
+        val sb = StringBuilder()
+        sb.append("Where: ").append(if (e.parent.isEmpty()) "Vault" else "Vault/${e.parent}").append('\n')
+        if (e.isDir) {
+            val all = v.descendants(e.path)
+            val files = all.count { !it.isDir }
+            sb.append("Holds: $files files, ${all.size - files} folders\n")
+            sb.append("Size: ").append(Files.size(all.sumOf { it.size })).append('\n')
+        } else {
+            sb.append("Type: ").append(Files.mime(e.name)).append('\n')
+            sb.append("Size: ").append(Files.size(e.size)).append(" (").append(e.size).append(" bytes)\n")
+            sb.append("Modified: ").append(Files.date(e.modified)).append('\n')
+        }
+        Ui.message(this, e.name, sb.toString().trim())
+    }
+
+    // ------------------------------------------------------------ settings
+
+    private fun settingsDialog() {
+        val v = app.vault ?: return
+        val delays = longArrayOf(0, 60_000, 5 * 60_000, 15 * 60_000)
+        val delayNames = arrayOf("right away", "after 1 minute", "after 5 minutes", "after 15 minutes")
+        val di = delays.indexOf(settings.lockDelayMs).coerceAtLeast(0)
+        val free = v.store.freeSpace()
+        val rows = arrayOf(
+            "Show my recovery code",
+            "Change PIN",
+            "Lock when I leave: ${delayNames[di]}",
+            "Check every file",
+            "Clear the picture cache",
+            "About this vault",
+        )
+        Ui.dialog(this).setTitle("Settings").setItems(rows) { _, which ->
+            when (which) {
+                0 -> askPin("Show my recovery code") { s -> showCode(s.code) }
+                1 -> askPin("Change PIN") { s -> changePin(s) }
+                2 -> Ui.dialog(this).setTitle("Lock when I leave Vault").setSingleChoiceItems(delayNames, di) { d, w ->
+                    settings.lockDelayMs = delays[w]; d.dismiss()
+                }.show()
+                3 -> checkAll()
+                4 -> { app.io.execute { Thumbs.clearAll() }; toast("Picture cache cleared") }
+                5 -> Ui.message(this, "About this vault",
+                    "Folder: ${v.store.label}\nFiles: ${v.descendants("").count { !it.isDir }}\nSize: ${Files.size(v.totalBytes())}" +
+                        (if (free >= 0) "\nFree space: ${Files.size(free)}" else "") +
+                        "\n\nEverything is kept, scrambled and with random names, in that folder. If this app is removed or breaks, reinstall it, choose \"I have a recovery code\", pick the same folder and type the code. The folder can also be read on a computer with the recovery tool (see the README).")
+            }
+        }.show()
+    }
+
+    private fun askPin(title: String, then: (Settings.Secrets) -> Unit) {
+        Ui.input(this, title, hint = "Your PIN", pin = true) { pin ->
+            app.io.execute {
+                val s = settings.openWithPin(pin)
+                app.main.post { if (s == null) toast("Wrong PIN") else then(s) }
+            }
+        }
+    }
+
+    private fun showCode(code: String) {
+        val t = TextView(this).apply {
+            text = RecoveryCode.format(code)
+            textSize = 26f
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            setTextIsSelectable(true)
+            setTextColor(getColor(R.color.text))
+            setBackgroundResource(R.drawable.code_bg)
+            setPadding(dp(12), dp(16), dp(12), dp(16))
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), 0)
+            addView(t)
+            addView(TextView(context).apply {
+                text = "This code opens your files if the app is removed, breaks, or you forget the PIN. Keep it written down somewhere safe, not on this tablet."
+                setTextColor(getColor(R.color.text2))
+                setPadding(0, dp(12), 0, 0)
+            })
+        }
+        Ui.dialog(this).setTitle("Recovery code").setView(box).setPositiveButton("Done", null).show()
+    }
+
+    private fun changePin(s: Settings.Secrets) {
+        Ui.input(this, "New PIN (4 to 8 digits)", pin = true) { a ->
+            if (a.length !in 4..8 || !a.all { it.isDigit() }) { toast("Use 4 to 8 digits"); return@input }
+            Ui.input(this, "Type the new PIN again", pin = true) { b ->
+                if (a != b) { toast("The two PINs did not match"); return@input }
+                app.io.execute { settings.setPin(a, s); app.main.post { toast("PIN changed") } }
+            }
+        }
+    }
+
+    private fun checkAll() {
+        runJob("Checking every file", "Checked") { v, job ->
+            val files = v.descendants("").filter { !it.isDir }
+            job.totalItems = files.size
+            job.totalBytes = files.sumOf { it.size }
+            for (e in files) {
+                if (job.cancelled) break
+                job.current = e.name
+                try {
+                    v.reader(e).use { r ->
+                        val buf = ByteArray(128 * 1024)
+                        var pos = 0L
+                        while (pos < e.size) {
+                            if (job.cancelled) break
+                            val n = r.read(pos, buf, 0, buf.size)
+                            if (n <= 0) throw java.io.IOException("is shorter than it should be")
+                            pos += n
+                            job.add(n)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    job.failed.add("${e.path}: ${t.message}")
+                }
+                job.doneItems++
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ back
+
+    private fun canGoBack(): Boolean = app.vault != null && (query != null || dir.isNotEmpty())
+
+    private fun goBack() {
+        when {
+            query != null -> searchItem?.collapseActionView()
+            dir.isNotEmpty() -> go(parentOf(dir))
+        }
+    }
+
+    private fun updateBack() {
+        if (Build.VERSION.SDK_INT < 33) return
+        val want = canGoBack()
+        val cb = backCallback as OnBackInvokedCallback?
+        if (want && cb == null) {
+            val n = OnBackInvokedCallback { goBack() }
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, n)
+            backCallback = n
+        } else if (!want && cb != null) {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb)
+            backCallback = null
+        }
+    }
+
+    @Deprecated("Below Android 13")
+    override fun onBackPressed() {
+        if (canGoBack()) goBack() else @Suppress("DEPRECATION") super.onBackPressed()
+    }
+}
