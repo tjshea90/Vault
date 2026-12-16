@@ -25,7 +25,7 @@ import java.io.FileOutputStream
 class ScreenshotTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val ctx = inst.targetContext
-    private val out = File(ctx.getExternalFilesDir(null), "shots").apply { mkdirs() }
+    private val out = File(ctx.filesDir, "shots").apply { mkdirs() }
 
     private fun shot(name: String) {
         Thread.sleep(1200)
