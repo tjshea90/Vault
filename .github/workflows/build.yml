@@ -36,15 +36,7 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF#refs/tags/v}"; fi
           echo "name=${V:-1.0.0}" >> "$GITHUB_OUTPUT"
           echo "release=${V:+yes}" >> "$GITHUB_OUTPUT"
-      - name: Release key (from secrets, never in the repository)
-        env: { KS: '${{ secrets.VAULT_KEYSTORE_B64 }}' }
-        run: |
-          if [ -n "$KS" ]; then echo "$KS" | base64 -d > "$RUNNER_TEMP/vault.jks"; echo "VAULT_KEYSTORE=$RUNNER_TEMP/vault.jks" >> "$GITHUB_ENV"; fi
-      - name: Unit tests and release APK
-        env:
-          VAULT_KEYSTORE_PASSWORD: ${{ secrets.VAULT_KEYSTORE_PASSWORD }}
-          VAULT_KEY_ALIAS: ${{ secrets.VAULT_KEY_ALIAS }}
-          VAULT_KEY_PASSWORD: ${{ secrets.VAULT_KEY_PASSWORD }}
+      - name: Unit tests and release APK (signed with the key in signing/)
         run: ./gradlew --no-daemon testDebugUnitTest assembleRelease -PversionCode=${{ github.run_number }} -PversionName=${{ steps.ver.outputs.name }}
       - name: Recovery on a computer works too
         run: |
@@ -58,7 +50,8 @@ jobs:
           APK=app/build/outputs/apk/release/app-release.apk
           ls -l "$APK"
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$BT/apksigner" verify --print-certs "$APK" | head -5
+          "$BT/apksigner" verify --print-certs "$APK" | grep -E "DN|SHA-256" | head -3
+          "$BT/apksigner" verify --print-certs "$APK" | grep -q "CN=Vault" || { echo "Not signed with the Vault release key"; exit 1; }
           "$BT/aapt2" dump badging "$APK" | grep -E "package:|sdkVersion|targetSdkVersion|native-code" || true
           cp "$APK" "Vault-${{ steps.ver.outputs.name }}.apk"
       - uses: actions/upload-artifact@v4

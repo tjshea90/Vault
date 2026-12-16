@@ -10,3 +10,4 @@ captures/
 tools/*/build/
 tools/*/.gradle/
 .kotlin/
+!signing/vault-release.jks

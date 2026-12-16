@@ -16,8 +16,9 @@ the GitHub Release. Separate from the novig / Vigilant projects; nothing here to
   `openProxyFileDescriptor` (seekable, never written out unscrambled).
 - Import/export always copy, read back, check CRC32 and length, then remove the original. Never delete a volume
   root (docId ending in ":"); never take the vault's own folder into the vault.
-- The release signing key belongs only in Actions secrets (`VAULT_KEYSTORE_B64`, `VAULT_KEYSTORE_PASSWORD`,
-  `VAULT_KEY_ALIAS`, `VAULT_KEY_PASSWORD`), never in the repository. Without them CI signs with a debug key.
+- The permanent release key is committed in `signing/` (Tj's choice, 2026-12-16; the repo is private): every
+  build signs with it, so updates install over each other. Never print the passwords, never make the repo
+  public, never replace the key (a new key forces an uninstall). CI fails a release not signed CN=Vault.
 
 ## Checks without an Android SDK (this container cannot download it)
 - `cd tools/localcheck && gradle -q test` — the core and its tests on the JVM.

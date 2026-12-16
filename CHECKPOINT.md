@@ -6,7 +6,7 @@
 - Release v1.0.0: https://github.com/tjshea90/Vault/releases/tag/v1.0.0 (Vault-1.0.0.apk, 179 KB).
 
 ## Open
-- Signing: release is signed with the CI runner's debug key (it changes per runner). A real key needs Tj's yes (auto mode refused creating it and storing it as Actions secrets). Each later release may need uninstall + reinstall until then; files survive in the folder and return with the recovery code.
+- Signing: permanent key in signing/ from version 1.0.1. 1.0.0 used a throwaway key, so moving to 1.0.1 needs one uninstall.
 - Unverified: whether File Manager+ lists third-party storage providers; FM+ shares cannot delete the original (the app says so).
 
 ## Next

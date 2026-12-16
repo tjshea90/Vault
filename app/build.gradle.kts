@@ -22,16 +22,19 @@ android {
         resourceConfigurations += listOf("en")
     }
 
-    // The release key lives only in GitHub Actions secrets (never in the repository). Without it (a local
-    // build), the release build is signed with the debug key so it still installs for testing.
-    val ksPath = System.getenv("VAULT_KEYSTORE")
+    // The permanent release key is kept in this private repository (Tj's choice, 2026-12-16), so every
+    // build from CI or a local checkout signs the same way and updates install over each other.
+    val ks = rootProject.file("signing/vault-release.jks")
+    val ksProps = java.util.Properties().apply {
+        rootProject.file("signing/keystore.properties").takeIf { it.isFile }?.inputStream()?.use { load(it) }
+    }
     signingConfigs {
-        if (ksPath != null && file(ksPath).isFile) {
+        if (ks.isFile && ksProps.getProperty("storePassword") != null) {
             create("release") {
-                storeFile = file(ksPath)
-                storePassword = System.getenv("VAULT_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("VAULT_KEY_ALIAS")
-                keyPassword = System.getenv("VAULT_KEY_PASSWORD")
+                storeFile = ks
+                storePassword = ksProps.getProperty("storePassword")
+                keyAlias = ksProps.getProperty("keyAlias")
+                keyPassword = ksProps.getProperty("keyPassword")
             }
         }
     }
