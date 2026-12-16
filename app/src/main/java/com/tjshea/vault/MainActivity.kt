@@ -280,7 +280,7 @@ class MainActivity : Activity() {
             val where = if (query != null && e.parent.isNotEmpty()) " · in ${e.parent.substringAfterLast('/')}" else ""
             info.text = if (e.isDir) {
                 val n = app.vault?.children(e.path)?.size ?: 0
-                (if (n == 1) "1 item" else "$n items") + where
+                (when (n) { 0 -> "Empty"; 1 -> "1 item"; else -> "$n items" }) + where
             } else if (isGrid) Files.size(e.size) else "${Files.size(e.size)} · ${Files.date(e.modified)}$where"
             val kind = Files.kind(e)
             Thumbs.load(e, icon) {
