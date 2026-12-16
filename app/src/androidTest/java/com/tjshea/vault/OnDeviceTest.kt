@@ -75,6 +75,39 @@ class OnDeviceTest {
         assertArrayEquals(bytes, out.toByteArray())
     }
 
+    /**
+     * A file picked in the system picker arrives as a storage-provider address ("content://…/document/<id>").
+     * Copying and moving such a file in must bring it in (this once dropped every file: "Copied 0 files"), and a
+     * move must remove the original.
+     */
+    @Test fun pickedFilesAreCopiedAndMovedIn() {
+        val v = openVault()
+        val a = Random(5).nextBytes(70_000)
+        val b = Random(6).nextBytes(1_000)
+        v.importStream("Picked", "a.bin", ByteArrayInputStream(a), a.size.toLong(), 0)
+        v.importStream("Picked", "b.bin", ByteArrayInputStream(b), b.size.toLong(), 0)
+        val t = Transfers(ctx.contentResolver, v, null)
+
+        val copy = Job("copy")
+        t.importUris(listOf(VaultProvider.uriOf("Picked/a.bin")), "Copies", false, copy)
+        assertEquals(copy.failed.toString(), 0, copy.failed.size)
+        assertEquals(1, copy.doneItems)
+        val outA = java.io.ByteArrayOutputStream()
+        v.exportTo(v.entry("Copies/a.bin")!!, outA)
+        assertArrayEquals(a, outA.toByteArray())
+        assertTrue("a copy keeps the original", v.entry("Picked/a.bin") != null)
+
+        val move = Job("move")
+        t.importUris(listOf(VaultProvider.uriOf("Picked/b.bin")), "Moved", true, move)
+        assertEquals(move.failed.toString(), 0, move.failed.size)
+        assertEquals(1, move.doneItems)
+        assertEquals("the original should be gone", 0, move.kept.size)
+        val outB = java.io.ByteArrayOutputStream()
+        v.exportTo(v.entry("Moved/b.bin")!!, outB)
+        assertArrayEquals(b, outB.toByteArray())
+        assertTrue("a move removes the original", v.entry("Picked/b.bin") == null)
+    }
+
     @Test fun locked_vaultDisappearsFromOtherApps() {
         openVault()
         InstrumentationRegistry.getInstrumentation().runOnMainSync { VaultApp.app.lock() }

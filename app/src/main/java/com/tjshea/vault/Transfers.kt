@@ -48,8 +48,13 @@ class Transfers(private val cr: ContentResolver, private val v: Vault, private v
 
     /** Files picked one by one (the picker, or shared from another app). */
     fun importUris(uris: List<Uri>, destDir: String, move: Boolean, job: Job) {
-        val list = uris.mapNotNull { describe(it) }
-        job.totalItems = list.size
+        val list = ArrayList<Src>()
+        for (u in uris) {
+            val s = describe(u)
+            if (s != null) list.add(s)
+            else { job.failed.add("${u.lastPathSegment?.substringAfterLast('/') ?: "A file"}: it could not be read"); job.doneItems++ }
+        }
+        job.totalItems = uris.size
         job.totalBytes = list.sumOf { maxOf(0, it.size) }
         for (s in list) {
             if (job.cancelled || job.stoppedForSpace) break
@@ -70,9 +75,20 @@ class Transfers(private val cr: ContentResolver, private val v: Vault, private v
                 c.getColumnIndex(Document.COLUMN_LAST_MODIFIED).takeIf { it >= 0 && !c.isNull(it) }?.let { val m = c.getLong(it); if (m > 0) modified = m }
             }
         }
-        val docId = if (DocumentsContract.isDocumentUri(null, uri)) DocumentsContract.getDocumentId(uri) else null
-        Src(uri, name, size, modified, false, docId, name)
+        Src(uri, name, size, modified, false, documentId(uri), name)
     }.getOrNull()
+
+    /**
+     * The document id when [uri] looks like a storage-provider document ("…/document/<id>"), else null. Read from
+     * the address itself: DocumentsContract.isDocumentUri needs a Context (passing null crashes on Android 10) and
+     * a package lookup that Android 11+ hides.
+     */
+    private fun documentId(uri: Uri): String? {
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) return null
+        val p = uri.pathSegments
+        val ok = (p.size == 2 && p[0] == "document") || (p.size == 4 && p[0] == "tree" && p[2] == "document")
+        return if (ok) runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() else null
+    }
 
     private fun importOne(s: Src, destDir: String, move: Boolean, job: Job) {
         job.current = s.name
@@ -90,8 +106,16 @@ class Transfers(private val cr: ContentResolver, private val v: Vault, private v
         }
     }
 
+    /**
+     * Removes the original and checks it is really gone: deleteDocument says yes to an app whose provider ignores
+     * the request, so a "yes" alone is not trusted.
+     */
     private fun removeOriginal(uri: Uri): Boolean = runCatching {
-        DocumentsContract.isDocumentUri(null, uri) && DocumentsContract.deleteDocument(cr, uri)
+        documentId(uri) != null && DocumentsContract.deleteDocument(cr, uri) && !stillThere(uri)
+    }.getOrDefault(false)
+
+    private fun stillThere(uri: Uri): Boolean = runCatching {
+        cr.query(uri, arrayOf(Document.COLUMN_DOCUMENT_ID), null, null, null)?.use { it.moveToFirst() } ?: false
     }.getOrDefault(false)
 
     /** A whole folder picked with the folder picker: its tree is rebuilt inside [destDir]. */
