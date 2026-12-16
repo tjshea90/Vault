@@ -1,3 +1,5 @@
+import java.util.Properties
+
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -25,7 +27,7 @@ android {
     // The permanent release key is kept in this private repository (Tj's choice, 2026-12-16), so every
     // build from CI or a local checkout signs the same way and updates install over each other.
     val ks = rootProject.file("signing/vault-release.jks")
-    val ksProps = java.util.Properties().apply {
+    val ksProps = Properties().apply {
         rootProject.file("signing/keystore.properties").takeIf { it.isFile }?.inputStream()?.use { load(it) }
     }
     signingConfigs {
