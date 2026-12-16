@@ -27,11 +27,28 @@ class ScreenshotTest {
     private val ctx = inst.targetContext
     private val out = File(ctx.filesDir, "shots").apply { mkdirs() }
 
+    @Volatile private var current: Activity? = null
+    private val tracker = object : android.app.Application.ActivityLifecycleCallbacks {
+        override fun onActivityResumed(a: Activity) { current = a }
+        override fun onActivityCreated(a: Activity, b: android.os.Bundle?) {}
+        override fun onActivityStarted(a: Activity) {}
+        override fun onActivityPaused(a: Activity) {}
+        override fun onActivityStopped(a: Activity) {}
+        override fun onActivitySaveInstanceState(a: Activity, b: android.os.Bundle) {}
+        override fun onActivityDestroyed(a: Activity) {}
+    }
+
+    /** The app's windows are FLAG_SECURE, so a system screenshot is blank: draw the window ourselves. */
     private fun shot(name: String) {
-        Thread.sleep(1200)
+        Thread.sleep(1500)
         inst.waitForIdleSync()
-        val b = inst.uiAutomation.takeScreenshot() ?: return
-        FileOutputStream(File(out, "$name.png")).use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        inst.runOnMainSync {
+            val v = current?.window?.decorView ?: return@runOnMainSync
+            if (v.width == 0) return@runOnMainSync
+            val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+            v.draw(Canvas(b))
+            FileOutputStream(File(out, "$name.png")).use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
     }
 
     private fun picture(hue: Float): ByteArray {
@@ -50,6 +67,7 @@ class ScreenshotTest {
 
     @Test fun screens() {
         val app = VaultApp.app
+        app.registerActivityLifecycleCallbacks(tracker)
         val dir = File(ctx.cacheDir, "shot-vault").apply { deleteRecursively() }
         val code = RecoveryCode.generate()
         val v = Vault.create(FileBlobStore(dir), code)
@@ -91,6 +109,7 @@ class ScreenshotTest {
             shot("06-setup-welcome")
             s.finish()
         } finally {
+            app.unregisterActivityLifecycleCallbacks(tracker)
             inst.uiAutomation.setRotation(UiAutomation.ROTATION_UNFREEZE)
             inst.runOnMainSync { app.lock() }
             app.settings.clearCache()
