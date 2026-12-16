@@ -1,0 +1,110 @@
+package com.tjshea.vault
+
+import android.content.Context
+import android.net.Uri
+import android.util.Base64
+import com.tjshea.vault.core.Gcm
+import com.tjshea.vault.core.Rand
+import com.tjshea.vault.core.VaultKeys
+import com.tjshea.vault.core.pbkdf2
+import java.io.File
+
+/**
+ * The app's private settings. The vault's keys and recovery code are kept here sealed with a key made from
+ * the PIN, so the PIN really opens the vault, and the recovery code can be shown again behind the PIN.
+ * Nothing here is needed to recover the files: the recovery code alone is (see core/Vault.kt).
+ */
+class Settings(private val ctx: Context) {
+    class Secrets(val code: String, val keys: VaultKeys)
+
+    companion object {
+        private const val PIN_ITER = 10_000
+        const val SORT_NAME = 0
+        const val SORT_NAME_DESC = 1
+        const val SORT_NEW = 2
+        const val SORT_OLD = 3
+        const val SORT_BIG = 4
+        const val SORT_SMALL = 5
+        const val SORT_TYPE = 6
+    }
+
+    private val p = ctx.getSharedPreferences("vault", Context.MODE_PRIVATE)
+    private val cacheFile = File(ctx.noBackupFilesDir, "index.bin")
+
+    var treeUri: Uri?
+        get() = p.getString("tree", null)?.let { Uri.parse(it) }
+        set(v) { p.edit().putString("tree", v?.toString()).apply() }
+
+    val hasPin: Boolean get() = p.contains("wrapped")
+
+    var sort: Int
+        get() = p.getInt("sort", SORT_NAME)
+        set(v) { p.edit().putInt("sort", v).apply() }
+
+    var grid: Boolean
+        get() = p.getBoolean("grid", false)
+        set(v) { p.edit().putBoolean("grid", v).apply() }
+
+    var lockDelayMs: Long
+        get() = p.getLong("lockDelay", 0L)
+        set(v) { p.edit().putLong("lockDelay", v).apply() }
+
+    var lastDir: String
+        get() = p.getString("lastDir", "") ?: ""
+        set(v) { p.edit().putString("lastDir", v).apply() }
+
+    /** Seals the code and keys with [pin]. Slow on purpose (about half a second on the tablet): call off the main thread. */
+    fun setPin(pin: String, secrets: Secrets) {
+        val salt = Rand.bytes(16)
+        val key = pbkdf2(pin.toCharArray(), salt, PIN_ITER)
+        val payload = secrets.code.toByteArray(Charsets.US_ASCII) + secrets.keys.enc + secrets.keys.verifier
+        val sealed = Gcm.sealPacked(key, payload)
+        p.edit()
+            .putString("pinSalt", b64(salt))
+            .putString("wrapped", b64(sealed))
+            .putInt("fails", 0)
+            .putLong("lockUntil", 0)
+            .commit()
+    }
+
+    /** The secrets when [pin] is right, else null. Call off the main thread. */
+    fun openWithPin(pin: String): Secrets? {
+        val salt = p.getString("pinSalt", null)?.let { unb64(it) } ?: return null
+        val sealed = p.getString("wrapped", null)?.let { unb64(it) } ?: return null
+        val key = pbkdf2(pin.toCharArray(), salt, PIN_ITER)
+        val payload = runCatching { Gcm.openPacked(key, sealed) }.getOrNull() ?: return null
+        if (payload.size != 20 + 64) return null
+        return Secrets(
+            String(payload, 0, 20, Charsets.US_ASCII),
+            VaultKeys(payload.copyOfRange(20, 52), payload.copyOfRange(52, 84)),
+        )
+    }
+
+    /** Wrong tries: after 5 in a row, a wait that doubles (30 s, 60 s ... up to 15 minutes). */
+    fun lockoutLeftMs(): Long = maxOf(0L, p.getLong("lockUntil", 0) - System.currentTimeMillis())
+
+    fun recordFailure(): Long {
+        val fails = p.getInt("fails", 0) + 1
+        var wait = 0L
+        if (fails >= 5) wait = minOf(15 * 60_000L, 30_000L shl minOf(fails - 5, 5))
+        p.edit().putInt("fails", fails).putLong("lockUntil", System.currentTimeMillis() + wait).apply()
+        return wait
+    }
+
+    fun recordSuccess() {
+        if (p.getInt("fails", 0) != 0) p.edit().putInt("fails", 0).putLong("lockUntil", 0).apply()
+    }
+
+    fun readCache(): ByteArray? = runCatching { if (cacheFile.isFile) cacheFile.readBytes() else null }.getOrNull()
+
+    fun writeCache(b: ByteArray) {
+        val tmp = File(cacheFile.parentFile, "index.tmp")
+        tmp.writeBytes(b)
+        tmp.renameTo(cacheFile)
+    }
+
+    fun clearCache() { cacheFile.delete() }
+
+    private fun b64(b: ByteArray) = Base64.encodeToString(b, Base64.NO_WRAP)
+    private fun unb64(s: String) = Base64.decode(s, Base64.NO_WRAP)
+}

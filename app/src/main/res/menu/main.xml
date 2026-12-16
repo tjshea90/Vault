@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/m_search" android:title="Search" android:icon="@drawable/ic_search"
+        android:showAsAction="always|collapseActionView" android:actionViewClass="android.widget.SearchView" />
+    <item android:id="@+id/m_view" android:title="Grid view" android:icon="@drawable/ic_grid" android:showAsAction="always" />
+    <item android:id="@+id/m_sort" android:title="Sort" android:icon="@drawable/ic_sort" android:showAsAction="ifRoom" />
+    <item android:id="@+id/m_new_folder" android:title="New folder" android:showAsAction="never" />
+    <item android:id="@+id/m_select_all" android:title="Select all" android:showAsAction="never" />
+    <item android:id="@+id/m_export_all" android:title="Move everything out" android:showAsAction="never" />
+    <item android:id="@+id/m_settings" android:title="Settings" android:showAsAction="never" />
+    <item android:id="@+id/m_lock" android:title="Lock now" android:icon="@drawable/ic_lock" android:showAsAction="ifRoom" />
+</menu>

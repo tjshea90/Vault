@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="primary">#3949AB</color>
+    <color name="on_primary">#FFFFFF</color>
+    <color name="accent">#3949AB</color>
+    <color name="bg">#F5F6F9</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="text">#1B1D22</color>
+    <color name="text2">#5E6573</color>
+    <color name="divider">#E2E5EB</color>
+    <color name="selected">#DFE4FA</color>
+    <color name="chip">#ECEEF4</color>
+    <color name="folder">#5C6BC0</color>
+    <color name="danger">#C62828</color>
+    <color name="t_image">#2E7D32</color>
+    <color name="t_video">#C2185B</color>
+    <color name="t_audio">#EF6C00</color>
+    <color name="t_doc">#1565C0</color>
+    <color name="t_archive">#6D4C41</color>
+    <color name="t_other">#607D8B</color>
+    <color name="launcher_bg">#2F3E9E</color>
+</resources>
