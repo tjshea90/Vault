@@ -9,5 +9,12 @@
 - Signing: permanent key in signing/ from version 1.0.1. 1.0.0 used a throwaway key, so moving to 1.0.1 needs one uninstall.
 - Unverified: whether File Manager+ lists third-party storage providers; FM+ shares cannot delete the original (the app says so).
 
+## In progress (2026-12-16)
+- Tj reported "Copied 0 files / 0 files now in Vault" on every import. Cause: `Transfers` called
+  `DocumentsContract.isDocumentUri(null, uri)`, which throws on Android 10 (needs a Context); the throw was
+  swallowed, so every picked/shared file was dropped. Fixed in commit 978506e (+ on-device test
+  `pickedFilesAreCopiedAndMovedIn`). Steps: CI build-only run on the branch -> if green, dispatch with
+  version 1.0.2 to publish the release -> tell Tj to install 1.0.2 over 1.0.1.
+
 ## Next
 - Wait for Tj's tablet test results; fix what he reports.
