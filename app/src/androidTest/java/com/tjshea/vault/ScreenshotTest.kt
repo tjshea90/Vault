@@ -1,0 +1,101 @@
+package com.tjshea.vault
+
+import android.app.Activity
+import android.app.UiAutomation
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.net.Uri
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.tjshea.vault.core.FileBlobStore
+import com.tjshea.vault.core.RecoveryCode
+import com.tjshea.vault.core.Vault
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+
+/** Pictures of the main screens for review (CI pulls them as an artifact). Not a pass/fail test of looks. */
+@RunWith(AndroidJUnit4::class)
+class ScreenshotTest {
+    private val inst = InstrumentationRegistry.getInstrumentation()
+    private val ctx = inst.targetContext
+    private val out = File(ctx.getExternalFilesDir(null), "shots").apply { mkdirs() }
+
+    private fun shot(name: String) {
+        Thread.sleep(1200)
+        inst.waitForIdleSync()
+        val b = inst.uiAutomation.takeScreenshot() ?: return
+        FileOutputStream(File(out, "$name.png")).use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun picture(hue: Float): ByteArray {
+        val b = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        c.drawColor(Color.HSVToColor(floatArrayOf(hue, 0.5f, 0.85f)))
+        c.drawCircle(320f, 240f, 150f, Paint().apply { color = Color.WHITE; alpha = 160 })
+        return ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+    }
+
+    private fun <T : Activity> launch(cls: Class<T>, extra: Intent.() -> Unit = {}): Activity {
+        val mon = inst.addMonitor(cls.name, null, false)
+        ctx.startActivity(Intent(ctx, cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).apply(extra))
+        return inst.waitForMonitorWithTimeout(mon, 15_000)!!
+    }
+
+    @Test fun screens() {
+        val app = VaultApp.app
+        val dir = File(ctx.cacheDir, "shot-vault").apply { deleteRecursively() }
+        val code = RecoveryCode.generate()
+        val v = Vault.create(FileBlobStore(dir), code)
+        fun add(d: String, n: String, b: ByteArray) = v.importStream(d, n, ByteArrayInputStream(b), b.size.toLong(), System.currentTimeMillis() - n.length * 86_400_000L)
+        v.mkdir("", "Movies"); v.mkdir("", "Photos"); v.mkdir("", "Documents"); v.mkdir("", "Music")
+        for (i in 1..6) add("Photos", "Beach day $i.jpg", picture(i * 50f))
+        add("", "Holiday 2024.jpg", picture(200f))
+        add("", "Passport scan.jpg", picture(30f))
+        add("", "Tax return 2025.pdf", ByteArray(240_000))
+        add("", "Notes.txt", "private".toByteArray())
+        add("", "Backup.zip", ByteArray(1_500_000))
+        add("Movies", "Episode 2.mkv", ByteArray(3_000_000))
+        add("Movies", "Episode 10.mkv", ByteArray(3_000_000))
+        add("Music", "Song.mp3", ByteArray(500_000))
+
+        // Make the app think it is set up, then open it unlocked.
+        app.settings.treeUri = Uri.parse("content://com.android.externalstorage.documents/tree/primary%3Acache_data")
+        app.settings.setPin("1234", Settings.Secrets(code, v.keys))
+        app.settings.grid = false
+        app.settings.lastDir = ""
+        inst.runOnMainSync { app.unlocked(v) }
+        try {
+            var a = launch(MainActivity::class.java)
+            shot("01-list")
+            inst.runOnMainSync { app.settings.grid = true; a.recreate() }
+            shot("02-grid")
+            app.settings.lastDir = "Photos"
+            a.finish()
+            a = launch(MainActivity::class.java)
+            shot("03-grid-photos")
+            inst.uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_90)
+            shot("04-grid-landscape")
+            inst.uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_0)
+            inst.runOnMainSync { app.lock() }
+            shot("05-lock")
+            a.finish()
+            app.settings.grid = false
+            val s = launch(SetupActivity::class.java)
+            shot("06-setup-welcome")
+            s.finish()
+        } finally {
+            inst.uiAutomation.setRotation(UiAutomation.ROTATION_UNFREEZE)
+            inst.runOnMainSync { app.lock() }
+            app.settings.clearCache()
+            ctx.getSharedPreferences("vault", 0).edit().clear().commit()
+            dir.deleteRecursively()
+        }
+    }
+}

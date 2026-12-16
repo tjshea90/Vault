@@ -92,10 +92,20 @@ jobs:
           api-level: 29
           arch: x86
           target: default
+          profile: Nexus 7
           ram-size: 2048M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: ./gradlew --no-daemon connectedDebugAndroidTest
+          script: |
+            ./gradlew --no-daemon installDebug installDebugAndroidTest
+            adb shell am instrument -w -e class com.tjshea.vault.ScreenshotTest com.tjshea.vault.test/androidx.test.runner.AndroidJUnitRunner | tail -5
+            mkdir -p shots && adb pull /sdcard/Android/data/com.tjshea.vault/files/shots shots/ || true
+            ./gradlew --no-daemon connectedDebugAndroidTest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens
+          path: shots/
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
