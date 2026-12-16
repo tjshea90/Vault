@@ -1,0 +1,182 @@
+package com.tjshea.vault
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.media.MediaDataSource
+import android.media.MediaMetadataRetriever
+import android.os.Build
+import android.util.LruCache
+import android.widget.ImageView
+import com.tjshea.vault.core.ContentReader
+import com.tjshea.vault.core.Entry
+import com.tjshea.vault.core.Vault
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Small pictures for images, videos and music covers. Made once in the background (about 192 px), kept on
+ * the app's private disk and in a small memory cache, so scrolling back is instant. Only the newest
+ * request for a view wins, so fast scrolling never shows the wrong picture.
+ */
+object Thumbs {
+    const val SIZE = 192
+    private val mem = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    }
+    private val none = HashSet<String>()
+    private val pool = Executors.newFixedThreadPool(2) { r -> Thread(r, "thumbs").apply { priority = Thread.MIN_PRIORITY + 1 } }
+    private val seq = AtomicInteger()
+
+    private fun dir(): File = File(VaultApp.app.cacheDir, "thumbs").apply { mkdirs() }
+    fun fileFor(blob: String): File = File(dir(), "$blob.jpg")
+
+    fun canHave(e: Entry): Boolean = !e.isDir && e.blob != null && Files.kind(e) in setOf(Kind.IMAGE, Kind.VIDEO, Kind.AUDIO)
+
+    fun cached(e: Entry): Bitmap? = e.blob?.let { mem.get(it) }
+
+    /** Puts [e]'s picture into [iv] when it is ready; [fallback] runs now (and stays if there is none). */
+    fun load(e: Entry, iv: ImageView, fallback: () -> Unit) {
+        val blob = e.blob
+        if (blob == null || !canHave(e)) { iv.tag = null; fallback(); return }
+        mem.get(blob)?.let { iv.tag = blob; show(iv, it); return }
+        fallback()
+        synchronized(none) { if (blob in none) { iv.tag = null; return } }
+        val ticket = "$blob#${seq.incrementAndGet()}"
+        iv.tag = ticket
+        val v = VaultApp.app.vault ?: return
+        pool.execute {
+            if (iv.tag != ticket) return@execute
+            val bmp = get(v, e)
+            VaultApp.app.main.post {
+                if (iv.tag == ticket && bmp != null) show(iv, bmp)
+            }
+        }
+    }
+
+    private fun show(iv: ImageView, b: Bitmap) {
+        iv.imageTintList = null
+        iv.scaleType = ImageView.ScaleType.CENTER_CROP
+        iv.setImageBitmap(b)
+    }
+
+    /** The picture, from memory, disk, or made now. Runs off the main thread. */
+    fun get(v: Vault, e: Entry): Bitmap? {
+        val blob = e.blob ?: return null
+        mem.get(blob)?.let { return it }
+        val f = fileFor(blob)
+        if (f.isFile) {
+            BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 })?.let {
+                mem.put(blob, it); return it
+            }
+        }
+        val made = runCatching { make(v, e) }.getOrNull()
+        if (made == null) { synchronized(none) { none.add(blob) }; return null }
+        runCatching {
+            val tmp = File(f.parentFile, "$blob.tmp")
+            FileOutputStream(tmp).use { made.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+            tmp.renameTo(f)
+        }
+        mem.put(blob, made)
+        return made
+    }
+
+    /** The disk copy for the file-manager access (made if needed). */
+    fun diskFile(v: Vault, e: Entry): File? {
+        val blob = e.blob ?: return null
+        val f = fileFor(blob)
+        if (!f.isFile) get(v, e)
+        return f.takeIf { it.isFile }
+    }
+
+    private fun make(v: Vault, e: Entry): Bitmap? = when (Files.kind(e)) {
+        Kind.IMAGE -> image(v, e)
+        Kind.VIDEO, Kind.AUDIO -> media(v, e)
+        else -> null
+    }
+
+    private fun image(v: Vault, e: Entry): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        v.reader(e).use { r -> BitmapFactory.decodeStream(r.inputStream().buffered(64 * 1024), null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= SIZE && bounds.outHeight / (sample * 2) >= SIZE) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.RGB_565 }
+        val raw = v.reader(e).use { r -> BitmapFactory.decodeStream(r.inputStream().buffered(64 * 1024), null, opts) } ?: return null
+        val rotation = runCatching {
+            v.reader(e).use { r ->
+                when (ExifInterface(r.inputStream().buffered(64 * 1024)).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+            }
+        }.getOrDefault(0f)
+        return fit(raw, rotation)
+    }
+
+    private fun media(v: Vault, e: Entry): Bitmap? {
+        val mmr = MediaMetadataRetriever()
+        val reader = v.reader(e)
+        try {
+            mmr.setDataSource(ReaderSource(reader))
+            mmr.embeddedPicture?.let { pic ->
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(pic, 0, pic.size, o)
+                var s = 1
+                while (o.outWidth / (s * 2) >= SIZE && o.outHeight / (s * 2) >= SIZE) s *= 2
+                BitmapFactory.decodeByteArray(pic, 0, pic.size, BitmapFactory.Options().apply { inSampleSize = s })?.let { return fit(it, 0f) }
+            }
+            if (Files.kind(e) != Kind.VIDEO) return null
+            val frame = if (Build.VERSION.SDK_INT >= 27) {
+                mmr.getScaledFrameAtTime(2_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, SIZE * 2, SIZE * 2)
+            } else {
+                mmr.getFrameAtTime(2_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            } ?: mmr.frameAtTime
+            return frame?.let { fit(it, 0f) }
+        } finally {
+            runCatching { mmr.release() }
+            runCatching { reader.close() }
+        }
+    }
+
+    /** Square-ish crop at [SIZE], RGB_565 to halve memory. */
+    private fun fit(src: Bitmap, rotation: Float): Bitmap {
+        val side = minOf(src.width, src.height)
+        val scale = SIZE.toFloat() / side
+        val m = Matrix().apply { postScale(scale, scale); if (rotation != 0f) postRotate(rotation) }
+        val x = (src.width - side) / 2
+        val y = (src.height - side) / 2
+        val out = Bitmap.createBitmap(src, x, y, side, side, m, true)
+        if (out !== src) src.recycle()
+        return if (out.config == Bitmap.Config.RGB_565) out else out.copy(Bitmap.Config.RGB_565, false).also { if (it !== out) out.recycle() }
+    }
+
+    private class ReaderSource(private val r: ContentReader) : MediaDataSource() {
+        override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+            if (position >= r.size) return -1
+            return r.read(position, buffer, offset, size)
+        }
+        override fun getSize(): Long = r.size
+        override fun close() {}
+    }
+
+    /** Drops pictures of files that are gone. */
+    fun prune(v: Vault) {
+        val live = HashSet<String>()
+        for (e in v.descendants("")) e.blob?.let { live.add(it) }
+        dir().listFiles()?.forEach { f -> if (f.name.substringBefore('.') !in live) f.delete() }
+    }
+
+    fun trim() = mem.evictAll()
+
+    fun clearAll() {
+        mem.evictAll()
+        synchronized(none) { none.clear() }
+        dir().listFiles()?.forEach { it.delete() }
+    }
+}

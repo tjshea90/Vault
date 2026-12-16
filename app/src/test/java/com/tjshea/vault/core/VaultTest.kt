@@ -236,6 +236,18 @@ class VaultTest {
     }
 
     /** Writes a sample vault for the PC recovery script's test in CI (tools/recover_vault.py). */
+    @Test fun overwrite_replacesContent_keepsOneStoredFile() {
+        val dir = tmp.newFolder("vault")
+        val v = newVault(dir)
+        v.add("", "note.txt", ByteArray(0))
+        val fresh = data(90_000, 7)
+        v.overwrite("note.txt", ByteArrayInputStream(fresh), fresh.size.toLong(), 1L)
+        assertArrayEquals(fresh, v.content("note.txt"))
+        assertEquals(1, dir.listFiles()!!.count { !it.name.startsWith(".") })
+        val again = Vault.openWithCode(FileBlobStore(dir), code)
+        assertArrayEquals(fresh, again.content("note.txt"))
+    }
+
     @Test fun writeRecoveryFixture() {
         val target = System.getProperty("vault.fixtureDir") ?: return
         val dir = File(target, "vault").apply { deleteRecursively(); mkdirs() }

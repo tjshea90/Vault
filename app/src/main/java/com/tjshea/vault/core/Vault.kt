@@ -338,6 +338,42 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
             throw NoSpaceException("Not enough free space for $name")
         }
         val path = reservePath(dir, name)
+        try {
+            val e = writeBlob(path, input, expectedSize, modified, progress, cancelled)
+            put(e)
+            changed()
+            return e
+        } finally {
+            release(path)
+        }
+    }
+
+    /**
+     * Replaces the content of the file at [path] (the file-manager access writes this way). The new copy is
+     * written and checked first; only then is the old one removed.
+     */
+    fun overwrite(
+        path: String, input: InputStream, expectedSize: Long, modified: Long,
+        progress: (Int) -> Unit = {}, cancelled: () -> Boolean = { false },
+    ): Entry {
+        val old = entry(path) ?: throw IOException("It is gone")
+        if (old.isDir) throw IOException("That is a folder")
+        val free = store.freeSpace()
+        if (free >= 0 && expectedSize >= 0 && free < expectedSize + BlobHeader.SIZE + SPACE_MARGIN) {
+            throw NoSpaceException("Not enough free space for ${old.name}")
+        }
+        val e = writeBlob(path, input, expectedSize, modified, progress, cancelled)
+        old.blob?.let { runCatching { store.delete(it) } }
+        put(e)
+        changed()
+        return e
+    }
+
+    private fun writeBlob(
+        path: String, input: InputStream, expectedSize: Long, modified: Long,
+        progress: (Int) -> Unit, cancelled: () -> Boolean,
+    ): Entry {
+        val name = path.substringAfterLast('/')
         val blob = newBlobName()
         var created = false
         try {
@@ -365,15 +401,10 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
             if (expectedSize >= 0 && total != expectedSize) throw IOException("Only part of $name could be read")
             val check = checkContent(blob, iv, total)
             if (check != crc.value) throw IOException("The stored copy of $name did not match; the original was kept")
-            val e = Entry(blob, false, path, total, modified, total + BlobHeader.SIZE, -1, iv)
-            put(e)
-            changed()
-            return e
+            return Entry(blob, false, path, total, modified, total + BlobHeader.SIZE, -1, iv)
         } catch (t: Throwable) {
             if (created) runCatching { store.delete(blob) }
             throw t
-        } finally {
-            release(path)
         }
     }
 

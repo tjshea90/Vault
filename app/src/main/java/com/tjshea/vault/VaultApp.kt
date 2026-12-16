@@ -45,7 +45,12 @@ class VaultApp : Application() {
     private var started = 0
     /** Set just before Vault opens another app (a player, the picker) on purpose. */
     @Volatile var externalLaunch = false
-    private val lockRunnable = Runnable { lock() }
+    private val lockRunnable: Runnable = object : Runnable {
+        override fun run() {
+            // A movie or document Vault opened is still being read: wait, then check again.
+            if (VaultProvider.openReads.get() > 0) main.postDelayed(this, 60_000) else lock()
+        }
+    }
     private val saveRunnable = Runnable { vault?.let { v -> io.execute { saveCache(v) } } }
 
     override fun onCreate() {
@@ -85,7 +90,7 @@ class VaultApp : Application() {
         }
         vault = v
         VaultProvider.notifyRoots(this)
-        io.execute { saveCache(v); Thumbs.prune(this, v) }
+        io.execute { saveCache(v); Thumbs.prune(v) }
     }
 
     fun lock() {
