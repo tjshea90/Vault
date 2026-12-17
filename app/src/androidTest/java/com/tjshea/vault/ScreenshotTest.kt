@@ -88,14 +88,14 @@ class ScreenshotTest {
         app.settings.treeUri = Uri.parse("content://com.android.externalstorage.documents/tree/primary%3Acache_data")
         app.settings.setPin("1234", Settings.Secrets(code, v.keys))
         app.settings.grid = false
-        app.settings.lastDir = ""
+        app.settings.setLastDir(v.keys, "")
         inst.runOnMainSync { app.unlocked(v) }
         try {
             var a = launch(MainActivity::class.java)
             shot("01-list")
             inst.runOnMainSync { app.settings.grid = true; a.recreate() }
             shot("02-grid")
-            app.settings.lastDir = "Photos"
+            app.settings.setLastDir(v.keys, "Photos")
             a.finish()
             a = launch(MainActivity::class.java)
             shot("03-grid-photos")
@@ -109,7 +109,7 @@ class ScreenshotTest {
             shot("07-viewer-photo")
             va.finish()
             app.settings.grid = false
-            app.settings.lastDir = "Documents"
+            app.settings.setLastDir(v.keys, "Documents")
             a = launch(MainActivity::class.java)
             shot("08-empty-folder")
             inst.runOnMainSync { app.lock() }

@@ -31,7 +31,7 @@ the GitHub Release. Separate from the novig / Vigilant projects; nothing here to
 
 ## Checks without an Android SDK (this container cannot download it)
 - `cd tools/localcheck && gradle -q test` — the core and its tests on the JVM.
-- `cd tools/androidcheck && gradle -q compileKotlin` — type-checks all Android code against Android 16's API.
+- `cd tools/androidcheck && gradle -q compileKotlin compileDeviceTestKotlin` — type-checks all Android code and the on-device tests against Android 16's API.
 
 ## Handoff
 `CHECKPOINT.md` says what is done and what comes next. Commit and push after every step.
