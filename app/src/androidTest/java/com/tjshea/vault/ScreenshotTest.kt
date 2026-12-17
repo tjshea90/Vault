@@ -59,9 +59,10 @@ class ScreenshotTest {
         return ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
     }
 
-    private fun <T : Activity> launch(cls: Class<T>, extra: Intent.() -> Unit = {}): Activity {
+    private fun <T : Activity> launch(cls: Class<T>, clear: Boolean = true, extra: Intent.() -> Unit = {}): Activity {
         val mon = inst.addMonitor(cls.name, null, false)
-        ctx.startActivity(Intent(ctx, cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).apply(extra))
+        val flags = Intent.FLAG_ACTIVITY_NEW_TASK or (if (clear) Intent.FLAG_ACTIVITY_CLEAR_TASK else 0)
+        ctx.startActivity(Intent(ctx, cls).addFlags(flags).apply(extra))
         return inst.waitForMonitorWithTimeout(mon, 15_000)!!
     }
 
@@ -102,7 +103,7 @@ class ScreenshotTest {
             shot("04-grid-landscape")
             inst.uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_0)
             val pic = "Photos/Beach day 3.jpg"
-            val va = launch(ViewerActivity::class.java) {
+            val va = launch(ViewerActivity::class.java, clear = false) {
                 putExtra(ViewerActivity.EXTRA_PATH, pic); putExtra(ViewerActivity.EXTRA_SIBLINGS, arrayOf(pic))
             }
             shot("07-viewer-photo")
