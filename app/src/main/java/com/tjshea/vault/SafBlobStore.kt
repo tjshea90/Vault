@@ -129,8 +129,11 @@ class SafBlobStore(private val cr: ContentResolver, private val tree: Uri) : Blo
         return true
     }
 
-    override fun temps(): List<BlobInfo> =
-        dataFiles().filter { it.name.startsWith(BlobStore.TEMP_PREFIX) }.map { BlobInfo(it.name, it.size, it.modified) }
+    /** Unfinished copies: in the data folder, or in the folder itself where the storage would not make one. */
+    override fun temps(): List<BlobInfo> {
+        val root = rootFiles()
+        return (dataFiles() + root).filter { it.name.startsWith(BlobStore.TEMP_PREFIX) }.map { BlobInfo(it.name, it.size, it.modified) }
+    }
 
     override fun create(name: String): BlobOutput {
         val parent = dataId?.let { docUri(it) } ?: dirUri
