@@ -116,6 +116,8 @@ class MainActivity : Activity() {
         applyView()
 
         fab.setOnClickListener { addMenu() }
+        findViewById<Button>(R.id.emptyAddFiles).setOnClickListener { pickFiles() }
+        findViewById<Button>(R.id.emptyAddFolder).setOnClickListener { pickTree(REQ_TREE_IN) }
         findViewById<Button>(R.id.pasteCancel).setOnClickListener { clip = null; updatePasteBar() }
         findViewById<Button>(R.id.pasteHere).setOnClickListener { paste() }
 
@@ -204,9 +206,10 @@ class MainActivity : Activity() {
         empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
         emptyText.text = when {
             !q.isNullOrBlank() -> "Nothing matches \"$q\""
-            dir.isEmpty() -> "Your vault is empty.\nTap + to move files or folders in."
+            dir.isEmpty() -> "Your vault is empty"
             else -> "This folder is empty"
         }
+        findViewById<View>(R.id.emptyActions).visibility = if (q.isNullOrBlank()) View.VISIBLE else View.GONE
         buildCrumbs(q)
         updatePasteBar()
         updateBack()
@@ -298,6 +301,10 @@ class MainActivity : Activity() {
 
     private fun open(e: Entry) {
         if (e.isDir) { go(e.path); return }
+        if (ViewerActivity.modeOf(e.name) != null) {
+            startActivity(ViewerActivity.intent(this, e.path, items.filter { !it.isDir }.map { it.path }))
+            return
+        }
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(VaultProvider.uriOf(e.path), Files.mime(e.name))
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -391,8 +398,8 @@ class MainActivity : Activity() {
 
     private fun addMenu() {
         val pm = PopupMenu(this, fab)
-        pm.menu.add(0, 1, 0, "Move files in")
-        pm.menu.add(0, 2, 1, "Move a folder in")
+        pm.menu.add(0, 1, 0, "Add files")
+        pm.menu.add(0, 2, 1, "Add a folder")
         pm.menu.add(0, 3, 2, "New folder")
         pm.setOnMenuItemClickListener {
             when (it.itemId) {

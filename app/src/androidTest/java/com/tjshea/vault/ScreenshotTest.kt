@@ -101,6 +101,16 @@ class ScreenshotTest {
             inst.uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_90)
             shot("04-grid-landscape")
             inst.uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_0)
+            val pic = "Photos/Beach day 3.jpg"
+            val va = launch(ViewerActivity::class.java) {
+                putExtra(ViewerActivity.EXTRA_PATH, pic); putExtra(ViewerActivity.EXTRA_SIBLINGS, arrayOf(pic))
+            }
+            shot("07-viewer-photo")
+            va.finish()
+            app.settings.grid = false
+            app.settings.lastDir = "Documents"
+            a = launch(MainActivity::class.java)
+            shot("08-empty-folder")
             inst.runOnMainSync { app.lock() }
             shot("05-lock")
             a.finish()
