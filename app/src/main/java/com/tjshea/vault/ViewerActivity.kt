@@ -136,8 +136,8 @@ class ViewerActivity : Activity() {
     override fun onDestroy() {
         super.onDestroy()
         app.removeLockListener(onLock)
-        closeContent()
-        work.shutdownNow()
+        if (::content.isInitialized) closeContent()
+        work.shutdown()
     }
 
     private fun uri(p: String): Uri = VaultProvider.uriOf(p)
