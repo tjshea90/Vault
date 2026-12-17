@@ -213,21 +213,27 @@ class Transfers(private val cr: ContentResolver, private val v: Vault, private v
         if (move && !job.cancelled && v.descendants(d.path).none { !it.isDir }) v.delete(listOf(d.path))
     }
 
+    /**
+     * Copies [e] out under a hidden temporary name, reads it back and checks it, and only then gives it
+     * its real name (and, for a move, removes it from the vault). A copy cut off by a crash or a full disk
+     * never looks like a finished file, and the vault keeps its own copy until the check has passed.
+     * Where the destination cannot rename, the file is written under its real name as before.
+     */
     private fun exportFile(e: Entry, parentUri: Uri, move: Boolean, job: Job) {
         job.current = e.name
         var made: Uri? = null
         try {
-            made = DocumentsContract.createDocument(cr, parentUri, Files.mime(e.name), e.name) ?: throw IOException("could not be made there")
-            val crc = (cr.openOutputStream(made) ?: throw IOException("cannot be written")).use { out ->
-                v.exportTo(e, out, { n -> job.add(n) }, { job.cancelled })
+            val temp = ".vault-part-" + com.tjshea.vault.core.Rand.hex(6)
+            made = DocumentsContract.createDocument(cr, parentUri, "application/octet-stream", temp) ?: throw IOException("could not be made there")
+            writeAndCheck(e, made, job)
+            val named = runCatching { DocumentsContract.renameDocument(cr, made, e.name) }.getOrNull()
+            if (named == null) {
+                // This place cannot rename: write it again under its real name.
+                runCatching { DocumentsContract.deleteDocument(cr, made) }
+                made = DocumentsContract.createDocument(cr, parentUri, Files.mime(e.name), e.name) ?: throw IOException("could not be made there")
+                writeAndCheck(e, made, job)
             }
-            val back = CRC32()
-            var len = 0L
-            (cr.openInputStream(made) ?: throw IOException("cannot be read back")).use { inp ->
-                val buf = ByteArray(128 * 1024)
-                while (true) { val n = inp.read(buf); if (n < 0) break; back.update(buf, 0, n); len += n }
-            }
-            if (len != e.size || back.value != crc) throw IOException("the copy did not match; the vault kept it")
+            made = null
             if (move) v.removeAfterExport(e)
             job.doneItems++
         } catch (x: CancelledException) {
@@ -238,6 +244,19 @@ class Transfers(private val cr: ContentResolver, private val v: Vault, private v
             job.failed.add("${e.name}: ${x.message ?: "failed"}")
             job.doneItems++
         }
+    }
+
+    private fun writeAndCheck(e: Entry, to: Uri, job: Job) {
+        val crc = (cr.openOutputStream(to, "w") ?: throw IOException("cannot be written")).use { out ->
+            v.exportTo(e, out, { n -> job.add(n) }, { job.cancelled })
+        }
+        val back = CRC32()
+        var len = 0L
+        (cr.openInputStream(to) ?: throw IOException("cannot be read back")).use { inp ->
+            val buf = ByteArray(128 * 1024)
+            while (true) { val n = inp.read(buf); if (n < 0) break; back.update(buf, 0, n); len += n }
+        }
+        if (len != e.size || back.value != crc) throw IOException("the copy did not match; the vault kept it")
     }
 
 }

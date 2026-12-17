@@ -124,7 +124,8 @@ class MainActivity : Activity() {
         pad = PinPad(lockView) { pin -> tryUnlock(pin) }
         pad.forgot.setOnClickListener { Unlock.forgot(this) }
 
-        dir = state?.getString("dir") ?: settings.lastDir
+        dir = state?.getString("dir") ?: ""
+        dirKnown = state?.getString("dir") != null
         app.addLockListener(onLock)
         app.addChangeListener(onChange)
     }
@@ -142,12 +143,21 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        if (app.vault == null) showLock() else { hideLock(); refresh() }
+        if (app.vault == null) showLock() else { restoreDir(); hideLock(); refresh() }
     }
 
     override fun onStop() {
         super.onStop()
-        settings.lastDir = dir
+        app.vault?.let { settings.setLastDir(it.keys, dir) }
+    }
+
+    /** Set when [dir] already holds where Tj was (from the saved state or the sealed setting). */
+    private var dirKnown = false
+
+    private fun restoreDir() {
+        if (dirKnown) return
+        dirKnown = true
+        app.vault?.let { v -> dir = settings.lastDir(v.keys) }
     }
 
     // ------------------------------------------------------------ lock
@@ -182,6 +192,7 @@ class MainActivity : Activity() {
             if (err == null) {
                 pad.msg.text = ""
                 hideLock()
+                restoreDir()
                 if (app.vault?.isDir(dir) != true) dir = ""
                 refresh()
                 app.vault?.let { v -> if (v.unreadable > 0) toast("${v.unreadable} stored files could not be read") }
@@ -685,10 +696,16 @@ class MainActivity : Activity() {
     }
 
     private fun askPin(title: String, then: (Settings.Secrets) -> Unit) {
+        val wait = settings.lockoutLeftMs()
+        if (wait > 0) { toast("Too many wrong tries. Try again in ${(wait + 999) / 1000} s."); return }
         Ui.input(this, title, hint = "Your PIN", pin = true) { pin ->
             app.io.execute {
                 val s = settings.openWithPin(pin)
-                app.main.post { if (s == null) toast("Wrong PIN") else then(s) }
+                val msg = if (s == null) {
+                    val w = settings.recordFailure()
+                    if (w > 0) "Wrong PIN. Wait ${w / 1000} s before the next try." else "Wrong PIN"
+                } else { settings.recordSuccess(); null }
+                app.main.post { if (s == null) toast(msg!!) else then(s) }
             }
         }
     }

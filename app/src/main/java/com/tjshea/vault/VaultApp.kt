@@ -16,6 +16,9 @@ import com.tjshea.vault.core.Vault
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * Holds the one open vault while it is unlocked, and locks it: when the screen turns off, when Tj leaves
@@ -33,7 +36,20 @@ class VaultApp : Application() {
     /** Short work: unlocking, listing, small edits. */
     val io: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread({ Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT); r.run() }, "vault-io") }
     /** Long work: moving files in and out, copying. One at a time. */
-    val jobs: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread({ Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND + 1); r.run() }, "vault-job") }
+    val jobs: ThreadPoolExecutor = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, LinkedBlockingQueue()) { r ->
+        Thread({ Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND + 1); r.run() }, "vault-job")
+    }
+    /**
+     * Upkeep in the background, one small step at a time: moves files 1.0.3 kept in the open folder into
+     * the hidden one, and fully scrambles files 1.0.3 scrambled only at the start. It gives way at once to
+     * anything Tj is doing (a job, a player, the viewer) and stops when the vault locks.
+     */
+    private val upkeepThread: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread({ Process.setThreadPriority(Process.THREAD_PRIORITY_LOWEST); r.run() }, "vault-upkeep")
+    }
+    @Volatile private var viewers = 0
+    /** The vault whose storage refused to move a file; not asked again until the next unlock. */
+    @Volatile private var noMove: Vault? = null
 
     lateinit var settings: Settings
         private set
@@ -65,11 +81,13 @@ class VaultApp : Application() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(a: Activity) {
                 started++
+                if (a is ViewerActivity) viewers++
                 main.removeCallbacks(lockRunnable)
                 externalLaunch = false
             }
             override fun onActivityStopped(a: Activity) {
                 started--
+                if (a is ViewerActivity) viewers--
                 if (started > 0 || vault == null || a.isChangingConfigurations) return
                 val delay = if (externalLaunch) EXTERNAL_GRACE_MS else settings.lockDelayMs
                 if (delay <= 0) lock() else main.postDelayed(lockRunnable, delay)
@@ -95,6 +113,33 @@ class VaultApp : Application() {
         vault = v
         VaultProvider.notifyRoots(this)
         io.execute { saveCache(v); Thumbs.prune(v) }
+        scheduleUpkeep(v, 5_000)
+    }
+
+    /** True while Tj is busy with something that upkeep must not slow down. */
+    private fun busy(v: Vault): Boolean =
+        vault !== v || jobs.activeCount > 0 || jobs.queue.isNotEmpty() || VaultProvider.openReads.get() > 0 || viewers > 0
+
+    private fun scheduleUpkeep(v: Vault, delay: Long) {
+        main.postDelayed({ if (vault === v) upkeepThread.execute { upkeep(v) } }, delay)
+    }
+
+    private fun upkeep(v: Vault) {
+        if (busy(v)) return scheduleUpkeep(v, 30_000)
+        val stop = { busy(v) }
+        runCatching {
+            val left = if (noMove === v) emptyList() else v.unmoved()
+            if (left.isNotEmpty()) {
+                val moved = v.tidy(left, stop)
+                if (moved == 0 && !busy(v)) noMove = v // files 1.0.3 left in the folder are moved as they are re-scrambled instead
+                else if (vault === v && moved > 0) return scheduleUpkeep(v, 200)
+            }
+        }
+        when (runCatching { v.upgradeOne(stop) }.getOrDefault(Vault.Upkeep.STOPPED)) {
+            Vault.Upkeep.DID_ONE -> scheduleUpkeep(v, 200)
+            Vault.Upkeep.STOPPED -> scheduleUpkeep(v, 30_000)
+            Vault.Upkeep.NOTHING_LEFT -> {}
+        }
     }
 
     fun lock() {
@@ -103,6 +148,7 @@ class VaultApp : Application() {
         main.removeCallbacks(lockRunnable)
         main.removeCallbacks(saveRunnable)
         io.execute { saveCache(v) }
+        Thumbs.trim()
         VaultProvider.notifyRoots(this)
         for (l in lockListeners) main.post(l)
     }

@@ -166,13 +166,15 @@ class VaultProvider : DocumentsProvider() {
         if (mode.contains('w') || mode.contains('a')) return openForWrite(v, e)
         val reader = v.reader(e)
         openReads.incrementAndGet()
-        return sm.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, ReadCallback(reader), proxyHandler)
+        return sm.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, ReadCallback(v, reader), proxyHandler)
     }
 
-    private class ReadCallback(private val r: ContentReader) : ProxyFileDescriptorCallback() {
+    /** Serves an open file to another app; once the vault locks, it reads nothing more. */
+    private class ReadCallback(private val v: Vault, private val r: ContentReader) : ProxyFileDescriptorCallback() {
         private var released = false
         override fun onGetSize(): Long = r.size
         override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
+            if (VaultApp.app.vault !== v) throw ErrnoException("read", OsConstants.EACCES)
             if (offset >= r.size) return 0
             try {
                 var done = 0
@@ -240,8 +242,12 @@ class VaultProvider : DocumentsProvider() {
     override fun openDocumentThumbnail(documentId: String, sizeHint: Point?, signal: CancellationSignal?): AssetFileDescriptor {
         val v = vault()
         val e = entryOf(v, documentId) ?: throw FileNotFoundException()
-        val f = Thumbs.diskFile(v, e) ?: throw FileNotFoundException("No picture")
-        val pfd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
-        return AssetFileDescriptor(pfd, 0, AssetFileDescriptor.UNKNOWN_LENGTH)
+        val jpg = Thumbs.jpeg(v, e) ?: throw FileNotFoundException("No picture")
+        // Handed over through a pipe: the picture is never written anywhere unsealed.
+        val pipe = ParcelFileDescriptor.createPipe()
+        Thread({
+            runCatching { ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { it.write(jpg) } }
+        }, "vault-thumb").start()
+        return AssetFileDescriptor(pipe[0], 0, AssetFileDescriptor.UNKNOWN_LENGTH)
     }
 }

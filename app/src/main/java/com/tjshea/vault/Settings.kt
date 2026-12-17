@@ -6,6 +6,7 @@ import android.util.Base64
 import com.tjshea.vault.core.Gcm
 import com.tjshea.vault.core.Rand
 import com.tjshea.vault.core.VaultKeys
+import com.tjshea.vault.core.hmac
 import com.tjshea.vault.core.pbkdf2
 import java.io.File
 
@@ -49,9 +50,15 @@ class Settings(private val ctx: Context) {
         get() = p.getLong("lockDelay", 0L)
         set(v) { p.edit().putLong("lockDelay", v).apply() }
 
-    var lastDir: String
-        get() = p.getString("lastDir", "") ?: ""
-        set(v) { p.edit().putString("lastDir", v).apply() }
+    /** The folder Tj was last in, sealed with the vault's key (a folder name is private too). */
+    fun lastDir(k: VaultKeys): String {
+        val sealed = p.getString("lastDirSealed", null) ?: return ""
+        return runCatching { String(Gcm.openPacked(hmac(k.enc, "vault-lastdir"), unb64(sealed)), Charsets.UTF_8) }.getOrDefault("")
+    }
+
+    fun setLastDir(k: VaultKeys, dir: String) {
+        p.edit().remove("lastDir").putString("lastDirSealed", b64(Gcm.sealPacked(hmac(k.enc, "vault-lastdir"), dir.toByteArray(Charsets.UTF_8)))).apply()
+    }
 
     /** Seals the code and keys with [pin]. Slow on purpose (about half a second on the tablet): call off the main thread. */
     fun setPin(pin: String, secrets: Secrets) {
