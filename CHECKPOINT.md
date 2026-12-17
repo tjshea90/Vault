@@ -1,4 +1,4 @@
-# Checkpoint — Vault (2026-12-16)
+# Checkpoint — Vault (2026-12-17)
 
 ## Done
 - App complete for a first try: scrambled storage with recovery code, chosen SAF folder, file-manager screens (list/grid, sort, search, folders, thumbnails, move in/out, copy/move, rename, delete, info), PIN lock that locks on screen-off and background, setup/restore, Share → Vault, storage provider (Vault shows in the system Files app and pickers while unlocked, seekable for video).
@@ -7,9 +7,12 @@
 - v1.0.3: tapping a file opens it. Built-in viewer (ViewerActivity: pictures with zoom/swipe, video, music, PDF, text); other types go to another app; "Open with" in the viewer. Add files / Add a folder buttons in empty folders and the + menu. Emulator TapToOpenTest (4 tests), 10/10 pass. https://github.com/tjshea90/Vault/releases/tag/v1.0.3
 - Release v1.0.1 (first with the permanent key in signing/): https://github.com/tjshea90/Vault/releases/tag/v1.0.1. v1.0.0 used a throwaway key.
 
+- 1.0.4 (audit, 2026-12-17): whole-content scrambling (format v2) with a background upgrade of 1.0.3 files; stored files in a hidden `.data` folder; every copy through a temp name + check; renames rewrite only the name (salvage if cut off); key file rebuilt if damaged; sealed thumbnails and last folder; reads stop when locked; PIN lockout in Settings; export via a hidden temp name; speed and upgrade progress in Settings > About; PC tool reads v1, v2 and both layouts. 28 JVM tests.
+
 ## Open
 - Signing: permanent key in signing/ from version 1.0.1. 1.0.0 used a throwaway key, so moving to 1.0.1 needs one uninstall.
 - Unverified: whether File Manager+ lists third-party storage providers; FM+ shares cannot delete the original (the app says so).
 
 ## Next
-- Tj installs 1.0.3 over 1.0.2; fix what he reports next. Unverified: whether File Manager+ can browse Vault's provider.
+- Tj installs 1.0.4 over 1.0.3 and checks: files still open, Settings > About shows the speed and the count of files left to re-scramble going down, the vault folder looks empty in File Manager+.
+- Unverified on the real tablet: scrambling speed (MT8168), whether its storage provider can move files (if not, 1.0.3 files move into `.data` as they are re-scrambled), whether File Manager+ can browse Vault's provider.

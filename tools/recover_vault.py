@@ -9,6 +9,9 @@ tablet (USB, or any file manager), then run:
 
 Every file comes back with its real name and folders under OUTPUT_FOLDER. Nothing in VAULT_FOLDER
 is changed. The format is described in app/src/main/java/com/tjshea/vault/core/Blob.kt.
+Reads both layouts: files in the hidden .data folder (from 1.0.4, whole content scrambled) and files
+1.0.3 kept in the folder itself (only the first 64 KB scrambled). A file whose name was damaged comes
+back under "Recovered files" with its stored name.
 """
 import hashlib
 import hmac
@@ -46,9 +49,10 @@ def derive(code, salt, iterations):
 
 
 def parse_header(h, enc):
-    if h[:8] != b"TJVBLOB1":
+    if h[:8] != b"TJVBLOB1" or h[8] not in (0, 1) or h[9] not in (0, 1) or h[10] != 0 or h[11] != 0:
         return None
     is_dir = h[8] == 1
+    full = h[9] == 1
     iv = h[28:44]
     nonce = h[44:56]
     (length,) = struct.unpack(">i", h[56:60])
@@ -59,9 +63,9 @@ def parse_header(h, enc):
     except Exception:
         return None
     parts = meta.split("\n")
-    if len(parts) < 3 or parts[0] != "v1":
+    if len(parts) < 3 or parts[0] != ("v2" if full else "v1"):
         return None
-    return is_dir, iv, parts[1], int(parts[2] or 0)
+    return is_dir, full, iv, parts[1], int(parts[2] or 0)
 
 
 def safe_join(root, rel):
@@ -75,7 +79,13 @@ def main():
     if len(sys.argv) != 4:
         sys.exit(__doc__)
     src, code, out = sys.argv[1], normalize(sys.argv[2]), sys.argv[3]
-    names = sorted(n for n in os.listdir(src) if not n.startswith("."))
+    # Stored files: the hidden data folder first, then what 1.0.3 left in the folder itself.
+    # Names starting with a dot are the key file, .nomedia and unfinished copies: skipped.
+    data = os.path.join(src, ".data")
+    paths = []
+    for d in (data, src):
+        if os.path.isdir(d):
+            paths += [os.path.join(d, n) for n in sorted(os.listdir(d)) if not n.startswith(".")]
     keyfile = os.path.join(src, ".vk")
     if os.path.isfile(keyfile):
         kb = open(keyfile, "rb").read()
@@ -87,8 +97,10 @@ def main():
             sys.exit("That recovery code does not open this vault")
     else:
         enc = None
-        for n in names:
-            with open(os.path.join(src, n), "rb") as f:
+        for p in paths:
+            if not os.path.isfile(p):
+                continue
+            with open(p, "rb") as f:
                 h = f.read(HEADER)
             if len(h) == HEADER and h[:8] == b"TJVBLOB1":
                 enc, _ = derive(code, h[12:28], ITERATIONS)
@@ -99,41 +111,63 @@ def main():
             sys.exit("No vault files found in " + src)
 
     os.makedirs(out, exist_ok=True)
-    restored = skipped = 0
-    for n in names:
-        p = os.path.join(src, n)
+    salt = kb[12:28] if os.path.isfile(keyfile) else None
+    items = []
+    skipped = 0
+    for p in paths:
         if not os.path.isfile(p) or os.path.getsize(p) < HEADER:
             continue
         with open(p, "rb") as f:
             h = f.read(HEADER)
-            info = parse_header(h, enc)
-            if info is None:
+        info = parse_header(h, enc)
+        if info is None:
+            # Ours (same salt) but its name cannot be read: keep the content under "Recovered files".
+            if h[:8] == b"TJVBLOB1" and h[8] == 0 and h[9] in (0, 1) and (salt is None or h[12:28] == salt):
+                info = (False, h[9] == 1, h[28:44], "Recovered files/" + os.path.basename(p), 0)
+            else:
                 skipped += 1
                 continue
-            is_dir, iv, path, modified = info
-            target = safe_join(out, path)
-            if is_dir:
-                os.makedirs(target, exist_ok=True)
-                continue
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            base, ext = os.path.splitext(target)
-            k = 2
-            while os.path.exists(target):
-                target = "%s (%d)%s" % (base, k, ext)
-                k += 1
-            size = os.path.getsize(p) - HEADER
-            ks = Cipher(algorithms.AES(enc), modes.CTR(iv)).encryptor().update(bytes(min(size, SCRAMBLE)))
-            with open(target, "wb") as o:
-                first = f.read(len(ks))
-                o.write(bytes(a ^ b for a, b in zip(first, ks)))
-                while True:
-                    chunk = f.read(1 << 20)
-                    if not chunk:
-                        break
+        items.append((p, info))
+    # A copy cut off while an older file was being re-scrambled can leave the same file twice:
+    # keep the fully scrambled one.
+    done = set()
+    items.sort(key=lambda it: not it[1][1])
+    restored = 0
+    for p, (is_dir, full, iv, path, modified) in items:
+        size = os.path.getsize(p) - HEADER
+        if not is_dir and not full and (path, size, modified) in done:
+            continue
+        target = safe_join(out, path)
+        if is_dir:
+            os.makedirs(target, exist_ok=True)
+            continue
+        done.add((path, size, modified))
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        base, ext = os.path.splitext(target)
+        k = 2
+        while os.path.exists(target):
+            target = "%s (%d)%s" % (base, k, ext)
+            k += 1
+        dec = Cipher(algorithms.AES(enc), modes.CTR(iv)).decryptor()
+        with open(p, "rb") as f, open(target, "wb") as o:
+            f.seek(HEADER)
+            pos = 0
+            while True:
+                chunk = f.read(1 << 20)
+                if not chunk:
+                    break
+                if full:
+                    o.write(dec.update(chunk))
+                elif pos < SCRAMBLE:
+                    n = min(len(chunk), SCRAMBLE - pos)
+                    ks = dec.update(bytes(n))
+                    o.write(bytes(a ^ b for a, b in zip(chunk[:n], ks)) + chunk[n:])
+                else:
                     o.write(chunk)
-            if modified > 0:
-                os.utime(target, (modified / 1000, modified / 1000))
-            restored += 1
+                pos += len(chunk)
+        if modified > 0:
+            os.utime(target, (modified / 1000, modified / 1000))
+        restored += 1
     print("Restored %d files to %s%s" % (restored, out, (" (%d files were not this vault's)" % skipped) if skipped else ""))
 
 

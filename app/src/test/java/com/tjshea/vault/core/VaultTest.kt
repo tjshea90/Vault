@@ -450,6 +450,16 @@ class VaultTest {
             File(expected, p).apply { parentFile.mkdirs(); writeBytes(b) }
         }
         v.mkdir("", "Empty folder"); File(expected, "Empty folder").mkdirs()
+        // One file as 1.0.3 kept it (in the folder itself, only its start scrambled): the tool reads both.
+        val old = data(200_000, 9)
+        writeV1(dir, v, "Old/from-103.bin", old)
+        File(expected, "Old/from-103.bin").apply { parentFile.mkdirs(); writeBytes(old) }
         File(target, "code.txt").writeText(RecoveryCode.format(code))
+    }
+
+    @Test fun scrambleSpeed_isMeasured() {
+        val mbs = Vault.scrambleSpeed()
+        assertTrue("speed $mbs", mbs > 1.0)
+        println("whole-content scrambling on this machine: ${"%.0f".format(mbs)} MB/s")
     }
 }

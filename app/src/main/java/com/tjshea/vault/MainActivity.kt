@@ -687,10 +687,18 @@ class MainActivity : Activity() {
                 }.show()
                 3 -> checkAll()
                 4 -> { app.io.execute { Thumbs.clearAll() }; toast("Picture cache cleared") }
-                5 -> Ui.message(this, "About this vault",
-                    "Folder: ${v.store.label}\nFiles: ${v.descendants("").count { !it.isDir }}\nSize: ${Files.size(v.totalBytes())}" +
+                5 -> app.io.execute {
+                    val speed = runCatching { Vault.scrambleSpeed() }.getOrDefault(0.0)
+                    val left = v.partlyScrambled()
+                    val skipped = v.upgradeSkipped()
+                    val text = "Folder: ${v.store.label}\nFiles: ${v.descendants("").count { !it.isDir }}\nSize: ${Files.size(v.totalBytes())}" +
                         (if (free >= 0) "\nFree space: ${Files.size(free)}" else "") +
-                        "\n\nEverything is kept, scrambled and with random names, in that folder. If this app is removed or breaks, reinstall it, choose \"I have a recovery code\", pick the same folder and type the code. The folder can also be read on a computer with the recovery tool (see the README).")
+                        (if (speed > 0) "\nScrambling speed on this device: ${"%.0f".format(speed)} MB a second" else "") +
+                        (if (left.isNotEmpty()) "\n\n${left.size} files saved by an older version are being fully scrambled in the background, one at a time. Until then only their start is scrambled. It goes fastest with the app open and nothing playing." else "") +
+                        (if (skipped > 0) "\n${skipped} of them must wait for more free space (each needs room for a second copy while it is redone)." else "") +
+                        "\n\nEverything is kept, scrambled and with random names, in a hidden folder inside that folder. If this app is removed or breaks, reinstall it, choose \"I have a recovery code\", pick the same folder and type the code. The folder can also be read on a computer with the recovery tool (see the README)."
+                    app.main.post { if (!isFinishing) Ui.message(this, "About this vault", text) }
+                }
             }
         }.show()
     }

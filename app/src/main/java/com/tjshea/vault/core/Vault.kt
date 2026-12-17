@@ -86,6 +86,18 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
 
     companion object {
         private const val BUF = 128 * 1024
+        /** Megabytes a second this device scrambles (whole-content AES-CTR), measured on 8 MB. */
+        fun scrambleSpeed(): Double {
+            val buf = ByteArray(BUF)
+            val scr = Scrambler(Rand.bytes(32), Rand.bytes(16), Long.MAX_VALUE, full = true)
+            scr.apply(0, buf, 0, buf.size) // warm up
+            val total = 8L * 1024 * 1024
+            val t0 = System.nanoTime()
+            var pos = 0L
+            while (pos < total) { scr.apply(pos, buf, 0, buf.size); pos += buf.size }
+            val s = (System.nanoTime() - t0) / 1e9
+            return if (s <= 0) 0.0 else total / 1048576.0 / s
+        }
         private const val SPACE_MARGIN = 16L * 1024 * 1024
         /** Unfinished files older than this are left from a copy that was cut off, and are removed. */
         private const val TEMP_AGE_MS = 60 * 60 * 1000L
@@ -758,6 +770,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
     private fun put0Remove(path: String) = synchronized(lock) { byPath.remove(path); rebuildLocked() }
 
     // ---------------------------------------------------------------- upkeep (runs in the background)
+
 
     enum class Upkeep { DID_ONE, NOTHING_LEFT, STOPPED }
 

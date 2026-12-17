@@ -1,17 +1,33 @@
 # Vault
 
-A light, private file vault for an Android 10 Go tablet (MT8168, 32-bit, 2 GB RAM). It works like a folder in a
+A small, private file vault for an Android 10 Go tablet (MT8168, 32-bit, 2 GB RAM). It works like a folder in a
 file manager, and keeps what is inside out of sight of guests, the gallery and other file managers.
 
 ## How it hides files
-- Everything is kept in **one folder you choose** on the tablet's storage. Inside it, every file has a random
-  name with no extension, the first 64 KB of each file is scrambled (AES-CTR), and the real name and folder are
-  sealed in the file's header (AES-GCM). A `.nomedia` file keeps the gallery out. Another app sees only a folder
-  of meaningless files.
-- Opening a file reads it through Vault, which unscrambles it on the fly: nothing is ever written out in the
-  clear. Big movies start and seek instantly, because only the first 64 KB needs unscrambling.
-- This is hiding, not bank-grade security: it stops people browsing, not a determined expert with your PIN-less
-  tablet and time. A guest can still delete the folder, so give it a dull name.
+- Everything is kept in **one folder you choose** on the tablet's storage. The stored files sit in a hidden
+  `.data` folder inside it, each under a random name with no extension, with their **whole content scrambled**
+  (AES-256-CTR) and the real name and folder sealed in the file's header (AES-GCM). `.nomedia` files keep the
+  gallery and players out. A file manager shows the folder as empty; even with hidden files shown, it sees
+  only meaningless files.
+- Nothing can be read without the PIN or the recovery code: not the files, not their names, not the folder
+  names, not the thumbnails (sealed too) and not the last folder you were in. Opening a file reads it through
+  Vault, which unscrambles it on the fly: nothing is ever written out in the clear. When Vault locks, an app it
+  opened a file in can read no more of it.
+- Big movies still start and seek at once: unscrambling is done only for the part being read (measured speed is
+  in Settings > About).
+- Files saved by 1.0.3 had only their first 64 KB scrambled. From 1.0.4 they are re-scrambled whole in the
+  background, one at a time (new copy written and checked first, then the old one removed). Settings > About
+  says how many are left.
+- Limits: someone with root on the tablet could try PINs without the wait; a guest can still delete the folder,
+  so give it a dull name.
+
+## Keeping files safe
+- Every copy (into the vault, out of it, inside it) is written under a hidden temporary name, read back and
+  checked, and only then given its real name; the original is removed only after that. A crash, a power cut or
+  a full disk leaves the original whole, and the unfinished copy is cleaned up later.
+- Renames and moves rewrite only the sealed name. If even that is cut off, the content is kept and the file
+  comes back under its last known name, or in **Recovered files**.
+- A damaged or missing key file is rebuilt from the stored files when you open the vault.
 
 ## Getting your files back
 - **Forgot the PIN, or the app was removed or broke:** install Vault again, choose **I have a recovery code**,
