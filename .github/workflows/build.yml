@@ -94,7 +94,7 @@ jobs:
             adb shell am instrument -w -e class com.tjshea.vault.ScreenshotTest com.tjshea.vault.test/androidx.test.runner.AndroidJUnitRunner
             mkdir -p shots && adb exec-out run-as com.tjshea.vault tar cf - -C files shots | tar xf - -C . || true
             ls -la shots
-            ./gradlew --no-daemon connectedDebugAndroidTest
+            bash tools/device_tests.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
