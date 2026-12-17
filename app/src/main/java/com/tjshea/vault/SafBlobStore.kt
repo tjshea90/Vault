@@ -18,11 +18,18 @@ import java.io.IOException
 /**
  * The vault folder Tj picked, reached through the Storage Access Framework. Every read and write goes
  * through a real file descriptor (pread/pwrite), so after the open it runs at the speed of the disk.
+ * Layout (from 1.0.4): the key file and .nomedia in the folder, the stored files in its hidden
+ * [BlobStore.DATA_DIR] (with its own .nomedia), so a file manager shows the folder as empty. Files
+ * 1.0.3 kept in the folder itself are still found, and are moved in the background (Vault.tidy).
  */
 class SafBlobStore(private val cr: ContentResolver, private val tree: Uri) : BlobStore {
     private val treeDocId: String = DocumentsContract.getTreeDocumentId(tree)
     private val dirUri: Uri = DocumentsContract.buildDocumentUriUsingTree(tree, treeDocId)
     private val ids = HashMap<String, String>()
+    /** The hidden data folder's id, once found or made; null while unknown (then files go in the folder itself). */
+    @Volatile private var dataId: String? = null
+
+    private class Child(val id: String, val name: String, val isDir: Boolean, val size: Long, val modified: Long)
 
     override val label: String
         get() = treeDocId.substringAfter(':').ifEmpty { treeDocId }.substringAfterLast('/').ifEmpty { "Vault folder" }
@@ -32,33 +39,102 @@ class SafBlobStore(private val cr: ContentResolver, private val tree: Uri) : Blo
         cr.query(dirUri, arrayOf(Document.COLUMN_DOCUMENT_ID), null, null, null)?.use { it.moveToFirst() } ?: false
     }.getOrDefault(false)
 
+    private fun docUri(id: String): Uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+
     private fun uriOf(name: String): Uri {
-        val id = synchronized(ids) { ids[name] } ?: "$treeDocId/$name"
-        return DocumentsContract.buildDocumentUriUsingTree(tree, id)
+        val id = synchronized(ids) { ids[name] } ?: "${dataId ?: treeDocId}/$name"
+        return docUri(id)
     }
 
-    private fun listAll(): List<Triple<String, String, Pair<Long, Long>>> {
-        val kids = DocumentsContract.buildChildDocumentsUriUsingTree(tree, treeDocId)
+    private fun children(parentId: String): List<Child> {
+        val kids = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
         val cols = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_MIME_TYPE)
-        val out = ArrayList<Triple<String, String, Pair<Long, Long>>>()
+        val out = ArrayList<Child>()
         val c = cr.query(kids, cols, null, null, null) ?: throw IOException("The vault folder cannot be read")
         c.use {
             while (it.moveToNext()) {
-                if (it.getString(4) == Document.MIME_TYPE_DIR) continue
                 val id = it.getString(0) ?: continue
                 val name = it.getString(1) ?: continue
-                out.add(Triple(id, name, (if (it.isNull(2)) 0L else it.getLong(2)) to (if (it.isNull(3)) 0L else it.getLong(3))))
+                out.add(Child(id, name, it.getString(4) == Document.MIME_TYPE_DIR,
+                    if (it.isNull(2)) 0L else it.getLong(2), if (it.isNull(3)) 0L else it.getLong(3)))
             }
         }
-        synchronized(ids) { for ((id, name) in out) ids[name] = id }
         return out
     }
 
-    override fun list(): List<BlobInfo> =
-        listAll().filter { !it.second.startsWith(".") }.map { BlobInfo(it.second, it.third.first, it.third.second) }
+    /** Files in the folder itself; remembers their ids (the data folder's too). */
+    private fun rootFiles(): List<Child> {
+        val all = children(treeDocId)
+        all.firstOrNull { it.isDir && it.name == BlobStore.DATA_DIR }?.let { dataId = it.id }
+        val files = all.filter { !it.isDir }
+        synchronized(ids) { for (f in files) ids[f.name] = f.id }
+        return files
+    }
+
+    private fun dataFiles(): List<Child> {
+        val d = dataId ?: return emptyList()
+        val files = children(d).filter { !it.isDir }
+        synchronized(ids) { for (f in files) ids[f.name] = f.id }
+        return files
+    }
+
+    override fun prepare() {
+        val root = rootFiles()
+        if (root.none { it.name == KeyFile.NOMEDIA }) makeEmpty(dirUri, KeyFile.NOMEDIA)
+        if (dataId == null) dataId = makeDataDir()
+        val d = dataId ?: return
+        if (children(d).none { it.name == KeyFile.NOMEDIA }) makeEmpty(docUri(d), KeyFile.NOMEDIA)
+    }
+
+    private fun makeEmpty(parent: Uri, name: String) {
+        runCatching {
+            val u = DocumentsContract.createDocument(cr, parent, "application/octet-stream", name) ?: return
+            if (DocumentsContract.getDocumentId(u).substringAfterLast('/') != name) DocumentsContract.deleteDocument(cr, u)
+        }
+    }
+
+    /** Makes the hidden data folder; null (the folder itself is used, as in 1.0.3) when the storage will not. */
+    private fun makeDataDir(): String? = runCatching {
+        val u = DocumentsContract.createDocument(cr, dirUri, Document.MIME_TYPE_DIR, BlobStore.DATA_DIR) ?: return null
+        val id = DocumentsContract.getDocumentId(u)
+        if (id.substringAfterLast('/') != BlobStore.DATA_DIR) {
+            runCatching { DocumentsContract.deleteDocument(cr, u) }
+            return null
+        }
+        id
+    }.getOrNull()
+
+    override fun list(): List<BlobInfo> {
+        val root = rootFiles()
+        return (dataFiles() + root).filter { !it.name.startsWith(".") }.map { BlobInfo(it.name, it.size, it.modified) }
+    }
+
+    override fun legacy(): List<String> {
+        if (dataId == null) return emptyList()
+        return rootFiles().filter { !it.name.startsWith(".") }.map { it.name }
+    }
+
+    override fun relocate(name: String): Boolean {
+        val d = dataId ?: return false
+        val moved = runCatching { DocumentsContract.moveDocument(cr, uriOf(name), dirUri, docUri(d)) }.getOrNull() ?: return false
+        val id = DocumentsContract.getDocumentId(moved)
+        synchronized(ids) { ids[name] = id }
+        if (id.substringAfterLast('/') != name) {
+            // The storage gave it another name: put it back as it was.
+            runCatching { DocumentsContract.moveDocument(cr, moved, docUri(d), dirUri) }?.getOrNull()?.let {
+                synchronized(ids) { ids[name] = DocumentsContract.getDocumentId(it) }
+            }
+            return false
+        }
+        return true
+    }
+
+    override fun temps(): List<BlobInfo> =
+        dataFiles().filter { it.name.startsWith(BlobStore.TEMP_PREFIX) }.map { BlobInfo(it.name, it.size, it.modified) }
 
     override fun create(name: String): BlobOutput {
-        val uri = DocumentsContract.createDocument(cr, dirUri, "application/octet-stream", name)
+        val parent = dataId?.let { docUri(it) } ?: dirUri
+        val uri = DocumentsContract.createDocument(cr, parent, "application/octet-stream", name)
             ?: throw IOException("The vault folder refused a new file (is it full or gone?)")
         val made = DocumentsContract.getDocumentId(uri)
         if (made.substringAfterLast('/') != name) {
@@ -75,6 +151,20 @@ class SafBlobStore(private val cr: ContentResolver, private val tree: Uri) : Blo
             override fun sync() { out.flush(); pfd.fileDescriptor.sync() }
             override fun close() { runCatching { out.close() }; pfd.close() }
         }
+    }
+
+    override fun rename(from: String, to: String): Boolean {
+        val u = runCatching { DocumentsContract.renameDocument(cr, uriOf(from), to) }.getOrNull() ?: return false
+        val id = DocumentsContract.getDocumentId(u)
+        synchronized(ids) { ids.remove(from); ids[if (id.substringAfterLast('/') == to) to else id.substringAfterLast('/')] = id }
+        if (id.substringAfterLast('/') != to) {
+            // Renamed to something else (a clash the storage resolved itself): put the old name back.
+            runCatching { DocumentsContract.renameDocument(cr, u, from) }.getOrNull()?.let { back ->
+                synchronized(ids) { ids[from] = DocumentsContract.getDocumentId(back) }
+            }
+            return false
+        }
+        return true
     }
 
     override fun openRead(name: String): RandomFile = open(name, "r")
@@ -95,31 +185,38 @@ class SafBlobStore(private val cr: ContentResolver, private val tree: Uri) : Blo
         return ok
     }
 
-    override fun readKeyFile(): ByteArray? {
-        val known = synchronized(ids) { ids.containsKey(KeyFile.NAME) }
-        if (!known) runCatching { listAll() }
-        return runCatching {
-            cr.openInputStream(uriOf(KeyFile.NAME))?.use { it.readBytes() }
-        }.getOrNull()
+    private fun keyUri(): Uri? {
+        val id = synchronized(ids) { ids[KeyFile.NAME] }
+            ?: runCatching { rootFiles() }.getOrNull()?.firstOrNull { it.name == KeyFile.NAME }?.id
+            ?: return null
+        return docUri(id)
     }
 
+    override fun readKeyFile(): ByteArray? = runCatching {
+        val u = keyUri() ?: return null
+        cr.openInputStream(u)?.use { it.readBytes() }
+    }.getOrNull()
+
     override fun writeKeyFile(bytes: ByteArray) {
-        val all = runCatching { listAll() }.getOrDefault(emptyList()).map { it.second }.toSet()
-        if (KeyFile.NAME !in all) {
-            val uri = DocumentsContract.createDocument(cr, dirUri, "application/octet-stream", KeyFile.NAME)
+        val u = keyUri() ?: run {
+            val made = DocumentsContract.createDocument(cr, dirUri, "application/octet-stream", KeyFile.NAME)
                 ?: throw IOException("The vault folder refused the key file")
-            synchronized(ids) { ids[KeyFile.NAME] = DocumentsContract.getDocumentId(uri) }
+            val id = DocumentsContract.getDocumentId(made)
+            if (id.substringAfterLast('/') != KeyFile.NAME) {
+                runCatching { DocumentsContract.deleteDocument(cr, made) }
+                throw IOException("The vault folder renamed the key file")
+            }
+            synchronized(ids) { ids[KeyFile.NAME] = id }
+            made
         }
-        cr.openFileDescriptor(uriOf(KeyFile.NAME), "wt")!!.use { pfd ->
+        cr.openFileDescriptor(u, "wt")!!.use { pfd ->
             FileOutputStream(pfd.fileDescriptor).use { it.write(bytes); it.flush(); pfd.fileDescriptor.sync() }
         }
-        if (KeyFile.NOMEDIA !in all) {
-            runCatching { DocumentsContract.createDocument(cr, dirUri, "application/octet-stream", KeyFile.NOMEDIA) }
-        }
+        runCatching { prepare() }
     }
 
     override fun freeSpace(): Long = runCatching {
-        cr.openFileDescriptor(uriOf(KeyFile.NAME), "r")!!.use { pfd ->
+        cr.openFileDescriptor(keyUri()!!, "r")!!.use { pfd ->
             val s = Os.fstatvfs(pfd.fileDescriptor)
             s.f_bavail * s.f_bsize
         }

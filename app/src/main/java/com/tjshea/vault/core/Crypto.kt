@@ -12,10 +12,11 @@ import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Light protection, on purpose (Tj, 2026-12-16): the goal is hiding files from file managers, galleries
- * and guests, not resisting a lab. Names and folders are encrypted (AES-GCM) inside each file's header;
- * only the first [Scrambler.SCRAMBLE_LEN] bytes of the content are scrambled (AES-CTR), so opening,
- * seeking and playing large movies costs next to nothing on the MT8168.
+ * Names and folders are encrypted (AES-GCM) inside each file's header, and the whole content is
+ * scrambled with AES-CTR (format v2, from 1.0.4), so nothing in a stored file can be read without the
+ * recovery code or the PIN. CTR can start at any byte, so seeking in a movie costs one AES block.
+ * Files stored by 1.0.3 and older (format v1) had only their first [Scrambler.SCRAMBLE_LEN] bytes
+ * scrambled; they still open, and the app re-stores them in v2 in the background (Vault.upgradeOne).
  */
 object Rand {
     private val rnd = SecureRandom()
@@ -104,13 +105,33 @@ object Gcm {
         open(key, packed.copyOfRange(0, NONCE), packed.copyOfRange(NONCE, packed.size))
 }
 
-/** XORs the first [SCRAMBLE_LEN] bytes of a file's content with an AES-CTR keystream. Symmetric. */
-class Scrambler(key: ByteArray, iv: ByteArray, contentLength: Long) {
+/**
+ * The content scrambler, symmetric (the same call scrambles and unscrambles).
+ * [full] (v2): every byte is XORed with the AES-CTR keystream that starts at [iv] (the counter is the
+ * whole 16-byte IV as one big-endian number, as Java, BoringSSL and Python's cryptography all do).
+ * Not full (v1): only the first [SCRAMBLE_LEN] bytes; the keystream is the same, so a v1 file's first
+ * 64 KB look exactly like a v2 file's.
+ */
+class Scrambler(private val key: ByteArray, private val iv: ByteArray, contentLength: Long, val full: Boolean = false) {
     companion object {
         const val SCRAMBLE_LEN = 64 * 1024
+
+        /** [iv] plus [blocks], as 128-bit big-endian numbers (wrapping), for a counter that starts there. */
+        fun counterAt(iv: ByteArray, blocks: Long): ByteArray {
+            val out = iv.copyOf()
+            var carry = blocks
+            var i = 15
+            while (i >= 0 && carry != 0L) {
+                val sum = (out[i].toLong() and 0xff) + (carry and 0xff)
+                out[i] = sum.toByte()
+                carry = (carry ushr 8) + (sum ushr 8)
+                i--
+            }
+            return out
+        }
     }
 
-    private val stream: ByteArray = run {
+    private val stream: ByteArray = if (full) ByteArray(0) else run {
         val n = minOf(SCRAMBLE_LEN.toLong(), maxOf(contentLength, 0L)).toInt()
         if (n == 0) ByteArray(0) else {
             val c = Cipher.getInstance("AES/CTR/NoPadding")
@@ -119,9 +140,16 @@ class Scrambler(key: ByteArray, iv: ByteArray, contentLength: Long) {
         }
     }
 
+    private var cipher: Cipher? = null
+    /** The content position the cipher continues at, or -1 when it must be set up again. */
+    private var next = -1L
+    private val skip = ByteArray(16)
+
     /** Applies the keystream to [len] bytes of [buf] at [off] that sit at content position [pos]. */
     fun apply(pos: Long, buf: ByteArray, off: Int, len: Int) {
-        if (pos >= stream.size || len <= 0) return
+        if (len <= 0) return
+        if (full) { applyFull(pos, buf, off, len); return }
+        if (pos >= stream.size) return
         val end = minOf(stream.size.toLong(), pos + len).toInt()
         var i = pos.toInt()
         var j = off
@@ -129,6 +157,20 @@ class Scrambler(key: ByteArray, iv: ByteArray, contentLength: Long) {
             buf[j] = (buf[j].toInt() xor stream[i].toInt()).toByte()
             i++; j++
         }
+    }
+
+    @Synchronized private fun applyFull(pos: Long, buf: ByteArray, off: Int, len: Int) {
+        var c = cipher
+        if (c == null || pos != next) {
+            c = c ?: Cipher.getInstance("AES/CTR/NoPadding")
+            c!!.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(counterAt(iv, pos ushr 4)))
+            val into = (pos and 15).toInt()
+            if (into > 0) c.update(skip, 0, into, skip, 0)
+            cipher = c
+        }
+        val n = c.update(buf, off, len, buf, off)
+        if (n != len) throw IllegalStateException("AES-CTR returned $n of $len bytes")
+        next = pos + len
     }
 }
 
