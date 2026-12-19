@@ -182,14 +182,21 @@ class Transfers(
         val cols = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED)
         val found = ArrayList<Src>()
         cr.query(kids, cols, null, null, null)?.use { c ->
+            // Columns by name: a provider may return more columns, or in another order, than asked for.
+            val iId = c.getColumnIndex(Document.COLUMN_DOCUMENT_ID)
+            val iName = c.getColumnIndex(Document.COLUMN_DISPLAY_NAME)
+            val iMime = c.getColumnIndex(Document.COLUMN_MIME_TYPE)
+            val iSize = c.getColumnIndex(Document.COLUMN_SIZE)
+            val iMod = c.getColumnIndex(Document.COLUMN_LAST_MODIFIED)
+            if (iId < 0 || iName < 0 || iMime < 0) throw IOException("That folder could not be listed")
             while (c.moveToNext()) {
                 if (job.cancelled) return true
-                val id = c.getString(0) ?: continue
-                val name = c.getString(1) ?: continue
+                val id = c.getString(iId) ?: continue
+                val name = c.getString(iName) ?: continue
                 if (insideVaultFolder(tree.authority, id)) continue
-                val isDir = c.getString(2) == Document.MIME_TYPE_DIR
-                val size = if (c.isNull(3)) -1L else c.getLong(3)
-                val mod = if (c.isNull(4)) System.currentTimeMillis() else c.getLong(4)
+                val isDir = c.getString(iMime) == Document.MIME_TYPE_DIR
+                val size = if (iSize < 0 || c.isNull(iSize)) -1L else c.getLong(iSize)
+                val mod = if (iMod < 0 || c.isNull(iMod)) System.currentTimeMillis() else c.getLong(iMod)
                 val childRel = if (rel.isEmpty()) name else "$rel/$name"
                 found.add(Src(DocumentsContract.buildDocumentUriUsingTree(tree, id), name, size, mod, isDir, id, childRel))
             }
