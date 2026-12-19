@@ -53,11 +53,18 @@ class SafBlobStore(private val cr: ContentResolver, private val tree: Uri) : Blo
         val out = ArrayList<Child>()
         val c = cr.query(kids, cols, null, null, null) ?: throw IOException("The vault folder cannot be read")
         c.use {
+            // Columns by name: a provider may return them in another order than asked for.
+            val iId = it.getColumnIndex(Document.COLUMN_DOCUMENT_ID)
+            val iName = it.getColumnIndex(Document.COLUMN_DISPLAY_NAME)
+            val iSize = it.getColumnIndex(Document.COLUMN_SIZE)
+            val iMod = it.getColumnIndex(Document.COLUMN_LAST_MODIFIED)
+            val iMime = it.getColumnIndex(Document.COLUMN_MIME_TYPE)
+            if (iId < 0 || iName < 0 || iMime < 0) throw IOException("The vault folder cannot be read")
             while (it.moveToNext()) {
-                val id = it.getString(0) ?: continue
-                val name = it.getString(1) ?: continue
-                out.add(Child(id, name, it.getString(4) == Document.MIME_TYPE_DIR,
-                    if (it.isNull(2)) 0L else it.getLong(2), if (it.isNull(3)) 0L else it.getLong(3)))
+                val id = it.getString(iId) ?: continue
+                val name = it.getString(iName) ?: continue
+                out.add(Child(id, name, it.getString(iMime) == Document.MIME_TYPE_DIR,
+                    if (iSize < 0 || it.isNull(iSize)) 0L else it.getLong(iSize), if (iMod < 0 || it.isNull(iMod)) 0L else it.getLong(iMod)))
             }
         }
         return out

@@ -225,7 +225,7 @@ class Transfers(
     }
 
     private fun queryName(uri: Uri): String? = runCatching {
-        cr.query(uri, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+        cr.query(uri, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c -> val i = c.getColumnIndex(Document.COLUMN_DISPLAY_NAME); if (i >= 0 && c.moveToFirst()) c.getString(i) else null }
     }.getOrNull()
 
     // ------------------------------------------------------------ in, with plain paths (the in-app picker)
