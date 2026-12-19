@@ -107,21 +107,34 @@ class SafBlobStore(private val cr: ContentResolver, private val tree: Uri) : Blo
 
     /** Stored files: everything not hidden in the data folder; in the folder itself, only stored names (1.0.3). */
     override fun list(): List<BlobInfo> {
-        val root = rootFiles().filter { BlobStore.isStoredName(it.name) }
+        val root = rootFiles().filter { storedInRoot(it) }
         return (dataFiles().filter { !it.name.startsWith(".") } + root).map { BlobInfo(it.name, it.size, it.modified) }
     }
 
     override fun legacy(): List<String> {
         if (dataId == null) return emptyList()
-        return rootFiles().filter { BlobStore.isStoredName(it.name) }.map { it.name }
+        return rootFiles().filter { storedInRoot(it) }.map { it.name }
     }
+
+    /** A stored file left in the folder itself (1.0.3): a stored name AND a vault file's start or end (else it is Tj's). */
+    private fun storedInRoot(c: Child): Boolean = !c.isDir && BlobStore.isStoredName(c.name) && runCatching {
+        cr.openFileDescriptor(docUri(c.id), "r")!!.use { pfd ->
+            val fd = pfd.fileDescriptor
+            val n = android.system.Os.fstat(fd).st_size
+            if (n < 8) return@use false
+            val head = ByteArray(8); val tail = ByteArray(8)
+            android.system.Os.pread(fd, head, 0, 8, 0); android.system.Os.pread(fd, tail, 0, 8, n - 8)
+            head.contentEquals("TJVBLOB1".toByteArray()) || tail.contentEquals("TJVFOOT3".toByteArray())
+        }
+    }.getOrDefault(true)
 
     @Volatile private var rootNames: Set<String> = emptySet()
 
     override fun named(prefix: String): List<BlobInfo> {
-        val root = rootFiles().filter { it.name.startsWith(prefix) }
+        // Only "<prefix><stored id>": a file of Tj's named like ".j-notes" is never a working file of the vault.
+        val root = rootFiles().filter { BlobStore.isWorkingName(it.name, prefix) }
         rootNames = root.map { it.name }.toSet()
-        return (dataFiles().filter { it.name.startsWith(prefix) } + root).map { BlobInfo(it.name, it.size, it.modified) }
+        return (dataFiles().filter { BlobStore.isWorkingName(it.name, prefix) } + root).map { BlobInfo(it.name, it.size, it.modified) }
     }
 
     override fun inRoot(name: String): Boolean = name in rootNames && dataFiles().none { it.name == name }
@@ -154,6 +167,7 @@ class SafBlobStore(private val cr: ContentResolver, private val tree: Uri) : Blo
         val found = HashMap<String, String>()
         fun walk(parentId: String, rel: String) {
             for (c in children(parentId).sortedBy { it.name }) {
+                if (c.isDir && holdsVault(c.id)) continue // another vault (or a copy of this one) is never taken in
                 val r = "$rel/${c.name}"
                 found[r] = c.id
                 out.add(InboxItem(r, c.isDir, if (c.isDir) 0 else c.size, c.modified))
@@ -162,7 +176,9 @@ class SafBlobStore(private val cr: ContentResolver, private val tree: Uri) : Blo
         }
         for (c in children(treeDocId).sortedBy { it.name }) {
             if (c.name.startsWith(".")) continue // the key file, .nomedia, the data folder, working files
-            if (!c.isDir && BlobStore.isStoredName(c.name)) continue
+            if (!c.isDir && storedInRoot(c)) continue
+            // Never another vault, never the Android folder of a storage root.
+            if (c.isDir && (holdsVault(c.id) || (c.name.equals("Android", true) && children(c.id).any { it.isDir && (it.name == "data" || it.name == "obb") }))) continue
             found[c.name] = c.id
             out.add(InboxItem(c.name, c.isDir, if (c.isDir) 0 else c.size, c.modified))
             if (c.isDir) walk(c.id, c.name)
@@ -170,6 +186,8 @@ class SafBlobStore(private val cr: ContentResolver, private val tree: Uri) : Blo
         synchronized(inboxIds) { inboxIds.clear(); inboxIds.putAll(found) }
         return out
     }
+
+    private fun holdsVault(dirId: String): Boolean = children(dirId).any { !it.isDir && it.name == KeyFile.NAME }
 
     private fun inboxUri(rel: String): Uri = docUri(synchronized(inboxIds) { inboxIds[rel] } ?: throw IOException("$rel is gone"))
 

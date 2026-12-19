@@ -648,6 +648,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
                     if (!readFully(f, at, tb)) throw IOException("The stored copy of $name is short")
                     LightScrambler(pad, total).apply(at, tb, 0, tb.size)
                     f.write(at, tb, 0, tb.size)
+                    f.sync() // the scrambled tail is on the disk before the footer that vouches for it
                 }
                 val ft = BlobFooter(salt, iv, total, 0, 0, path, modified).bytes(keys.enc)
                 f.write(total, ft, 0, ft.size)
@@ -1271,7 +1272,10 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
                         pos += n
                         progress(n)
                     }
-                    if (e.fmt == 3) out.write(BlobFooter(salt, e.iv!!, e.size, 0, 0, newPath, e.modified).bytes(keys.enc))
+                    if (e.fmt == 3) {
+                        out.sync() // the content is on the disk before the footer that vouches for it
+                        out.write(BlobFooter(salt, e.iv!!, e.size, 0, 0, newPath, e.modified).bytes(keys.enc))
+                    }
                     out.sync()
                 }
             }
