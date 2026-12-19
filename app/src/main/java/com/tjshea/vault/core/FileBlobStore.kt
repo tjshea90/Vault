@@ -1,14 +1,19 @@
 package com.tjshea.vault.core
 
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
 
 /**
- * A vault folder reached with plain file paths (tests, and any place the app can read directly).
- * Same layout as on the tablet: the key file and [KeyFile.NOMEDIA] in [dir], the stored files in the
- * hidden [BlobStore.DATA_DIR] under it; files stored by 1.0.3 in [dir] itself are still found.
+ * A vault folder reached with plain file paths: on the tablet when Vault may use its storage directly (1.1.0+,
+ * much faster than the Storage Access Framework, and it lets files be moved in by renaming them), and in tests.
+ * Same layout as on the tablet: the key file and [KeyFile.NOMEDIA] in [dir], the stored files in the hidden
+ * [BlobStore.DATA_DIR] under it; files stored by 1.0.3 in [dir] itself are still found. Anything else in [dir]
+ * is what Tj put there with a file manager ([inbox]), to be hidden.
  */
 class FileBlobStore(val dir: File) : BlobStore {
     private val data = File(dir, BlobStore.DATA_DIR)
@@ -21,15 +26,18 @@ class FileBlobStore(val dir: File) : BlobStore {
 
     override fun prepare() {
         data.mkdirs()
-        for (d in listOf(dir, data)) File(d, KeyFile.NOMEDIA).let { if (!it.exists()) it.writeBytes(ByteArray(0)) }
+        for (d in listOf(dir, data)) File(d, KeyFile.NOMEDIA).let { if (!it.exists()) runCatching { it.writeBytes(ByteArray(0)) } }
     }
 
-    private fun stored(d: File): List<File> = d.listFiles().orEmpty().filter { it.isFile && !it.name.startsWith(".") }
+    private fun files(d: File): List<File> = d.listFiles().orEmpty().filter { it.isFile }
 
+    private fun info(f: File) = BlobInfo(f.name, f.length(), f.lastModified())
+
+    /** Stored files: everything not hidden in the data folder; in the folder itself, only stored names (1.0.3). */
     override fun list(): List<BlobInfo> =
-        (stored(data) + stored(dir)).map { BlobInfo(it.name, it.length(), it.lastModified()) }
+        (files(data).filter { !it.name.startsWith(".") } + files(dir).filter { BlobStore.isStoredName(it.name) }).map { info(it) }
 
-    override fun legacy(): List<String> = stored(dir).map { it.name }
+    override fun legacy(): List<String> = files(dir).filter { BlobStore.isStoredName(it.name) }.map { it.name }
 
     override fun relocate(name: String): Boolean {
         data.mkdirs()
@@ -38,9 +46,12 @@ class FileBlobStore(val dir: File) : BlobStore {
         return from.isFile && !to.exists() && from.renameTo(to)
     }
 
-    override fun temps(): List<BlobInfo> =
-        data.listFiles().orEmpty().filter { it.isFile && it.name.startsWith(BlobStore.TEMP_PREFIX) }
-            .map { BlobInfo(it.name, it.length(), it.lastModified()) }
+    override fun temps(): List<BlobInfo> = named(BlobStore.TEMP_PREFIX)
+
+    override fun named(prefix: String): List<BlobInfo> =
+        (files(data) + files(dir)).filter { it.name.startsWith(prefix) }.map { info(it) }
+
+    override fun inRoot(name: String): Boolean = File(dir, name).isFile && !File(data, name).exists()
 
     /** Where [name] is: the data folder, or the vault folder itself for a 1.0.3 file. */
     private fun fileOf(name: String): File {
@@ -76,20 +87,25 @@ class FileBlobStore(val dir: File) : BlobStore {
     private fun open(name: String, mode: String): RandomFile {
         val f = fileOf(name)
         if (!f.isFile) throw IOException("$name is missing")
-        val raf = RandomAccessFile(f, mode)
-        return object : RandomFile {
-            override val length: Long get() = raf.length()
-            override fun read(pos: Long, buf: ByteArray, off: Int, len: Int): Int {
-                raf.seek(pos)
-                return raf.read(buf, off, len)
-            }
-            override fun write(pos: Long, buf: ByteArray, off: Int, len: Int) {
-                raf.seek(pos)
-                raf.write(buf, off, len)
-            }
-            override fun sync() = raf.fd.sync()
-            override fun close() = raf.close()
+        return PathFile(RandomAccessFile(f, mode))
+    }
+
+    /** Positional reads and writes (safe from several threads at once, as a player and a picture loader read). */
+    private class PathFile(private val raf: RandomAccessFile) : RandomFile {
+        private val ch = raf.channel
+        override val length: Long get() = ch.size()
+        override fun read(pos: Long, buf: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            return ch.read(ByteBuffer.wrap(buf, off, len), pos)
         }
+        override fun write(pos: Long, buf: ByteArray, off: Int, len: Int) {
+            val bb = ByteBuffer.wrap(buf, off, len)
+            var p = pos
+            while (bb.hasRemaining()) p += ch.write(bb, p)
+        }
+        override fun sync() = ch.force(true)
+        override fun truncate(size: Long) { ch.truncate(size) }
+        override fun close() = raf.close()
     }
 
     override fun delete(name: String): Boolean = fileOf(name).delete()
@@ -97,9 +113,60 @@ class FileBlobStore(val dir: File) : BlobStore {
     override fun readKeyFile(): ByteArray? = File(dir, KeyFile.NAME).takeIf { it.isFile }?.readBytes()
 
     override fun writeKeyFile(bytes: ByteArray) {
-        File(dir, KeyFile.NAME).writeBytes(bytes)
+        val tmp = File(dir, KeyFile.NAME + ".new")
+        FileOutputStream(tmp).use { it.write(bytes); it.flush(); it.fd.sync() }
+        if (!tmp.renameTo(File(dir, KeyFile.NAME))) {
+            tmp.delete()
+            FileOutputStream(File(dir, KeyFile.NAME)).use { it.write(bytes); it.flush(); it.fd.sync() }
+        }
         prepare()
     }
 
     override fun freeSpace(): Long = dir.usableSpace
+
+    // ------------------------------------------------------------ the inbox (what Tj put in the folder itself)
+
+    override fun inbox(): List<InboxItem> {
+        val out = ArrayList<InboxItem>()
+        fun walk(d: File, rel: String) {
+            for (c in d.listFiles().orEmpty().sortedBy { it.name }) {
+                val r = if (rel.isEmpty()) c.name else "$rel/${c.name}"
+                if (c.isDirectory) { out.add(InboxItem(r, true, 0, c.lastModified())); walk(c, r) }
+                else if (c.isFile) out.add(InboxItem(r, false, c.length(), c.lastModified()))
+            }
+        }
+        for (c in dir.listFiles().orEmpty().sortedBy { it.name }) {
+            if (c.name.startsWith(".")) continue // the key file, .nomedia, the data folder, working files
+            if (c.isDirectory) { out.add(InboxItem(c.name, true, 0, c.lastModified())); walk(c, c.name) }
+            else if (c.isFile && !BlobStore.isStoredName(c.name)) out.add(InboxItem(c.name, false, c.length(), c.lastModified()))
+        }
+        return out
+    }
+
+    private fun inboxFile(rel: String): File {
+        if (rel.isEmpty() || rel.split('/').any { it == ".." || it == "." || it.isEmpty() }) throw IOException("Bad name $rel")
+        return File(dir, rel)
+    }
+
+    override fun adoptInbox(rel: String, name: String): Boolean {
+        data.mkdirs()
+        val src = inboxFile(rel)
+        val dst = File(data, name)
+        return src.isFile && !dst.exists() && src.renameTo(dst)
+    }
+
+    override fun openInbox(rel: String): InputStream = FileInputStream(inboxFile(rel))
+
+    override fun deleteInbox(rel: String): Boolean = inboxFile(rel).let { it.delete() || !it.exists() }
+
+    override fun removeInboxDir(rel: String): Boolean = inboxFile(rel).let { it.isDirectory && it.list()?.isEmpty() == true && it.delete() }
+
+    override fun moveInFile(path: String, name: String): Boolean {
+        data.mkdirs()
+        val src = File(path)
+        val dst = File(data, name)
+        // Never the vault's own files.
+        val inside = runCatching { src.canonicalPath.startsWith(dir.canonicalPath + File.separator) }.getOrDefault(true)
+        return !inside && src.isFile && !dst.exists() && src.renameTo(dst)
+    }
 }

@@ -12,11 +12,11 @@ import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Names and folders are encrypted (AES-GCM) inside each file's header, and the whole content is
- * scrambled with AES-CTR (format v2, from 1.0.4), so nothing in a stored file can be read without the
- * recovery code or the PIN. CTR can start at any byte, so seeking in a movie costs one AES block.
- * Files stored by 1.0.3 and older (format v1) had only their first [Scrambler.SCRAMBLE_LEN] bytes
- * scrambled; they still open, and the app re-stores them in v2 in the background (Vault.upgradeOne).
+ * Names and folders are sealed (AES-GCM) in each stored file, so they cannot be read without the recovery
+ * code or the PIN. The content is scrambled lightly (format v3, from 1.1.0: [LightScrambler]), because the
+ * goal is hiding files from file managers, galleries and guests on a weak tablet, not strong encryption.
+ * Older files still open: v2 (1.0.4, whole content AES-CTR) and v1 (1.0.3, first 64 KB); the app re-stores
+ * them in v3 in the background (Vault.upgradeOne), so they open as fast as new ones.
  */
 object Rand {
     private val rnd = SecureRandom()
@@ -105,14 +105,73 @@ object Gcm {
         open(key, packed.copyOfRange(0, NONCE), packed.copyOfRange(NONCE, packed.size))
 }
 
+/** Scrambles or unscrambles (the same call does both) content bytes at a content position. */
+interface ContentScrambler {
+    /** Applies the scrambling to [len] bytes of [buf] at [off] that sit at content position [pos]. */
+    fun apply(pos: Long, buf: ByteArray, off: Int, len: Int)
+}
+
 /**
- * The content scrambler, symmetric (the same call scrambles and unscrambles).
+ * The light scrambling of format v3 (from 1.1.0): only the first [BlobFooter.HEAD] and the last
+ * [BlobFooter.TAIL] bytes of a file are XORed with the file's own 64 KiB pad (the AES-CTR keystream of the
+ * file's IV, made once when the file is opened). The middle is stored as it is. That is enough to hide what a
+ * file is (no picture, film, document or archive opens or shows a preview without its start and end) while
+ * costing almost nothing: a file is moved into the vault by renaming it and rewriting at most 1.25 MiB, and
+ * reading it back is a table lookup on those parts and nothing at all on the rest. It is hiding, not strong
+ * encryption, as Tj asked (2026-12-19). Names and folders are still sealed with AES-GCM in the footer.
+ */
+class LightScrambler(private val pad: ByteArray, private val length: Long) : ContentScrambler {
+    companion object {
+        const val PAD = 64 * 1024
+        private const val MASK = PAD - 1
+
+        /** The pad of the file with [iv]: the first [PAD] bytes of its AES-CTR keystream. */
+        fun pad(key: ByteArray, iv: ByteArray): ByteArray {
+            val c = Cipher.getInstance("AES/CTR/NoPadding")
+            c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+            return c.doFinal(ByteArray(PAD))
+        }
+
+        fun of(key: ByteArray, iv: ByteArray, length: Long) = LightScrambler(pad(key, iv), length)
+    }
+
+    private val headEnd = BlobFooter.head(length)
+    private val tailStart = length - BlobFooter.tail(length)
+
+    override fun apply(pos: Long, buf: ByteArray, off: Int, len: Int) {
+        if (len <= 0) return
+        val end = pos + len
+        // Head: [0, headEnd)
+        if (pos < headEnd) xor(pos, minOf(end, headEnd), buf, off - pos)
+        // Tail: [tailStart, length)
+        if (end > tailStart && pos < length) {
+            val a = maxOf(pos, tailStart)
+            xor(a, minOf(end, length), buf, off - pos)
+        }
+    }
+
+    /** XORs content positions [from, to) of [buf], where position p sits at buf[base + p]. */
+    private fun xor(from: Long, to: Long, buf: ByteArray, base: Long) {
+        val pad = pad
+        var i = (base + from).toInt()
+        val stop = i + (to - from).toInt()
+        var k = (from and MASK.toLong()).toInt()
+        while (i < stop) {
+            buf[i] = (buf[i].toInt() xor pad[k].toInt()).toByte()
+            i++
+            k = (k + 1) and MASK
+        }
+    }
+}
+
+/**
+ * The content scrambler of formats v1 and v2, symmetric (the same call scrambles and unscrambles).
  * [full] (v2): every byte is XORed with the AES-CTR keystream that starts at [iv] (the counter is the
  * whole 16-byte IV as one big-endian number, as Java, BoringSSL and Python's cryptography all do).
  * Not full (v1): only the first [SCRAMBLE_LEN] bytes; the keystream is the same, so a v1 file's first
  * 64 KB look exactly like a v2 file's.
  */
-class Scrambler(private val key: ByteArray, private val iv: ByteArray, contentLength: Long, val full: Boolean = false) {
+class Scrambler(private val key: ByteArray, private val iv: ByteArray, contentLength: Long, val full: Boolean = false) : ContentScrambler {
     companion object {
         const val SCRAMBLE_LEN = 64 * 1024
 
@@ -146,7 +205,7 @@ class Scrambler(private val key: ByteArray, private val iv: ByteArray, contentLe
     private val skip = ByteArray(16)
 
     /** Applies the keystream to [len] bytes of [buf] at [off] that sit at content position [pos]. */
-    fun apply(pos: Long, buf: ByteArray, off: Int, len: Int) {
+    override fun apply(pos: Long, buf: ByteArray, off: Int, len: Int) {
         if (len <= 0) return
         if (full) { applyFull(pos, buf, off, len); return }
         if (pos >= stream.size) return

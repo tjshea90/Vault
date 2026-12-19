@@ -9,6 +9,7 @@ import android.system.Os
 import com.tjshea.vault.core.BlobInfo
 import com.tjshea.vault.core.BlobOutput
 import com.tjshea.vault.core.BlobStore
+import com.tjshea.vault.core.InboxItem
 import com.tjshea.vault.core.KeyFile
 import com.tjshea.vault.core.RandomFile
 import java.io.FileNotFoundException
@@ -104,15 +105,26 @@ class SafBlobStore(private val cr: ContentResolver, private val tree: Uri) : Blo
         id
     }.getOrNull()
 
+    /** Stored files: everything not hidden in the data folder; in the folder itself, only stored names (1.0.3). */
     override fun list(): List<BlobInfo> {
-        val root = rootFiles()
-        return (dataFiles() + root).filter { !it.name.startsWith(".") }.map { BlobInfo(it.name, it.size, it.modified) }
+        val root = rootFiles().filter { BlobStore.isStoredName(it.name) }
+        return (dataFiles().filter { !it.name.startsWith(".") } + root).map { BlobInfo(it.name, it.size, it.modified) }
     }
 
     override fun legacy(): List<String> {
         if (dataId == null) return emptyList()
-        return rootFiles().filter { !it.name.startsWith(".") }.map { it.name }
+        return rootFiles().filter { BlobStore.isStoredName(it.name) }.map { it.name }
     }
+
+    @Volatile private var rootNames: Set<String> = emptySet()
+
+    override fun named(prefix: String): List<BlobInfo> {
+        val root = rootFiles().filter { it.name.startsWith(prefix) }
+        rootNames = root.map { it.name }.toSet()
+        return (dataFiles().filter { it.name.startsWith(prefix) } + root).map { BlobInfo(it.name, it.size, it.modified) }
+    }
+
+    override fun inRoot(name: String): Boolean = name in rootNames && dataFiles().none { it.name == name }
 
     override fun relocate(name: String): Boolean {
         val d = dataId ?: return false
@@ -130,10 +142,50 @@ class SafBlobStore(private val cr: ContentResolver, private val tree: Uri) : Blo
     }
 
     /** Unfinished copies: in the data folder, or in the folder itself where the storage would not make one. */
-    override fun temps(): List<BlobInfo> {
-        val root = rootFiles()
-        return (dataFiles() + root).filter { it.name.startsWith(BlobStore.TEMP_PREFIX) }.map { BlobInfo(it.name, it.size, it.modified) }
+    override fun temps(): List<BlobInfo> = named(BlobStore.TEMP_PREFIX)
+
+    // ------------------------------------------------------------ the inbox (what Tj put in the folder itself)
+
+    /** Inbox path ("Trip/a.jpg") to document id, from the last [inbox]. */
+    private val inboxIds = HashMap<String, String>()
+
+    override fun inbox(): List<InboxItem> {
+        val out = ArrayList<InboxItem>()
+        val found = HashMap<String, String>()
+        fun walk(parentId: String, rel: String) {
+            for (c in children(parentId).sortedBy { it.name }) {
+                val r = "$rel/${c.name}"
+                found[r] = c.id
+                out.add(InboxItem(r, c.isDir, if (c.isDir) 0 else c.size, c.modified))
+                if (c.isDir) walk(c.id, r)
+            }
+        }
+        for (c in children(treeDocId).sortedBy { it.name }) {
+            if (c.name.startsWith(".")) continue // the key file, .nomedia, the data folder, working files
+            if (!c.isDir && BlobStore.isStoredName(c.name)) continue
+            found[c.name] = c.id
+            out.add(InboxItem(c.name, c.isDir, if (c.isDir) 0 else c.size, c.modified))
+            if (c.isDir) walk(c.id, c.name)
+        }
+        synchronized(inboxIds) { inboxIds.clear(); inboxIds.putAll(found) }
+        return out
     }
+
+    private fun inboxUri(rel: String): Uri = docUri(synchronized(inboxIds) { inboxIds[rel] } ?: throw IOException("$rel is gone"))
+
+    // Through the Storage Access Framework, files are not renamed in (a move cut off half-way could not be found
+    // again): they are copied, checked, and then deleted (Vault.takeInbox). With direct access they are renamed.
+    override fun openInbox(rel: String): java.io.InputStream =
+        cr.openInputStream(inboxUri(rel)) ?: throw IOException("$rel cannot be read")
+
+    override fun deleteInbox(rel: String): Boolean =
+        runCatching { DocumentsContract.deleteDocument(cr, inboxUri(rel)) }.getOrDefault(false)
+
+    override fun removeInboxDir(rel: String): Boolean = runCatching {
+        val id = synchronized(inboxIds) { inboxIds[rel] } ?: return false
+        if (children(id).isNotEmpty()) return false
+        DocumentsContract.deleteDocument(cr, docUri(id))
+    }.getOrDefault(false)
 
     override fun create(name: String): BlobOutput {
         val parent = dataId?.let { docUri(it) } ?: dirUri
@@ -238,6 +290,7 @@ class SafBlobStore(private val cr: ContentResolver, private val tree: Uri) : Blo
             while (done < len) done += Os.pwrite(fd, buf, off + done, len - done, pos + done)
         }
         override fun sync() = fd.sync()
+        override fun truncate(size: Long) = Os.ftruncate(fd, size)
         override fun close() = pfd.close()
     }
 }

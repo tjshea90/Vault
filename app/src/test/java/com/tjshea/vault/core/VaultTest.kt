@@ -72,8 +72,8 @@ class VaultTest {
         }
     }
 
-    /** 1.0.3 scrambled only the first 64 KB; now nothing of the content is readable, however far in. */
-    @Test fun wholeContentIsScrambled_notOnlyTheStart() {
+    /** A file up to 1.25 MiB (most documents and pictures) is scrambled whole. */
+    @Test fun smallFiles_areScrambledWhole() {
         val dir = tmp.newFolder("v")
         val v = newVault(dir)
         val text = "Dear diary, this is private. ".repeat(20_000).toByteArray() // about 580 KB
@@ -130,7 +130,7 @@ class VaultTest {
         val r = Vault.openWithKeys(FileBlobStore(dir), v.keys)
         assertArrayEquals(movie, r.content("Movies/old.mp4"))
         assertArrayEquals(small, r.content("small.bin"))
-        assertEquals(2, r.partlyScrambled().size)
+        assertEquals(2, r.olderFormat().size)
         // Moved into the hidden folder, same names, still readable.
         assertEquals(2, r.tidy(r.unmoved()))
         assertTrue(File(dir, "${BlobStore.DATA_DIR}/$old").isFile)
@@ -140,8 +140,9 @@ class VaultTest {
         assertEquals(Vault.Upkeep.DID_ONE, r.upgradeOne())
         assertEquals(Vault.Upkeep.DID_ONE, r.upgradeOne())
         assertEquals(Vault.Upkeep.NOTHING_LEFT, r.upgradeOne())
-        assertEquals(0, r.partlyScrambled().size)
+        assertEquals(0, r.olderFormat().size)
         assertArrayEquals(movie, r.content("Movies/old.mp4"))
+        assertEquals(3, r.entry("Movies/old.mp4")!!.fmt)
         assertArrayEquals(small, r.content("small.bin"))
         assertEquals(1_600_000_000_000, r.entry("Movies/old.mp4")!!.modified)
         val stored = File(dir, BlobStore.DATA_DIR).listFiles()!!.filter { !it.name.startsWith(".") }
@@ -150,8 +151,8 @@ class VaultTest {
         // And after a restart, with the cache and without it.
         val again = Vault.openWithCode(FileBlobStore(dir), code, r.cacheBytes())
         assertArrayEquals(movie, again.content("Movies/old.mp4"))
-        assertEquals(0, again.partlyScrambled().size)
-        assertEquals(0, Vault.openWithCode(FileBlobStore(dir), code).partlyScrambled().size)
+        assertEquals(0, again.olderFormat().size)
+        assertEquals(0, Vault.openWithCode(FileBlobStore(dir), code).olderFormat().size)
     }
 
     @Test fun upgrade_stoppedPartWay_leavesTheOldCopyWhole() {
@@ -163,7 +164,7 @@ class VaultTest {
         var calls = 0
         assertEquals(Vault.Upkeep.STOPPED, v.upgradeOne { ++calls > 2 })
         assertTrue("no unfinished copy left", File(dir, BlobStore.DATA_DIR).listFiles().orEmpty().none { it.name.startsWith(BlobStore.TEMP_PREFIX) })
-        assertEquals(1, v.partlyScrambled().size)
+        assertEquals(1, v.olderFormat().size)
         assertArrayEquals(movie, v.content("m.mp4"))
     }
 
@@ -177,7 +178,7 @@ class VaultTest {
         assertEquals(Vault.Upkeep.DID_ONE, v.upgradeOne { if (!renamed) { renamed = true; v.rename("a.mp4", "b.mp4") }; false })
         assertNull(v.entry("a.mp4"))
         assertArrayEquals(movie, v.content("b.mp4"))
-        assertTrue(v.entry("b.mp4")!!.full)
+        assertEquals(3, v.entry("b.mp4")!!.fmt)
         assertArrayEquals(movie, Vault.openWithCode(FileBlobStore(dir), code).content("b.mp4"))
     }
 
@@ -190,7 +191,7 @@ class VaultTest {
         v.importStream("", "x.bin", ByteArrayInputStream(bytes), bytes.size.toLong(), 5)
         val r = Vault.openWithKeys(FileBlobStore(dir), v.keys)
         assertEquals(1, r.count())
-        assertTrue(r.entry("x.bin")!!.full)
+        assertEquals(3, r.entry("x.bin")!!.fmt)
         assertEquals(Vault.Upkeep.DID_ONE, r.upgradeOne())
         assertEquals(Vault.Upkeep.NOTHING_LEFT, r.upgradeOne())
         assertEquals(1, File(dir, BlobStore.DATA_DIR).listFiles()!!.count { !it.name.startsWith(".") } + dir.listFiles()!!.count { !it.name.startsWith(".") })
@@ -218,8 +219,9 @@ class VaultTest {
         v.add("Private", "clip.mp4", bytes)
         val cache = v.cacheBytes()
         val blob = File(dir, BlobStore.DATA_DIR).listFiles()!!.single { !it.name.startsWith(".") }
-        // The name part of the header half-written: garbage from byte 44 to 1000.
-        java.io.RandomAccessFile(blob, "rw").use { f -> f.seek(44); f.write(Rand.bytes(956)) }
+        // The name part of the footer half-written: garbage from its byte 56 to 1000.
+        val at = blob.length() - BlobFooter.SIZE
+        java.io.RandomAccessFile(blob, "rw").use { f -> f.seek(at + 56); f.write(Rand.bytes(944)) }
         val withCache = Vault.openWithKeys(FileBlobStore(dir), v.keys, cache)
         assertArrayEquals("name back from the app's index", bytes, withCache.content("Private/clip.mp4"))
         // Repaired on disk: opens cleanly now, even without the index.
@@ -227,7 +229,7 @@ class VaultTest {
         assertArrayEquals(bytes, fresh.content("Private/clip.mp4"))
         assertEquals(0, fresh.unreadable)
         // With no index at all (the app was reinstalled), the file still comes back, under Recovered files.
-        java.io.RandomAccessFile(blob, "rw").use { f -> f.seek(44); f.write(Rand.bytes(956)) }
+        java.io.RandomAccessFile(blob, "rw").use { f -> f.seek(at + 56); f.write(Rand.bytes(944)) }
         val bare = Vault.openWithCode(FileBlobStore(dir), code)
         assertArrayEquals(bytes, bare.content("${Vault.RECOVERED}/${blob.name}"))
     }
@@ -256,7 +258,7 @@ class VaultTest {
         val line = "$name\t${f.length()}\t${f.lastModified()}\t0\t1\t${bytesToHex(Rand.bytes(16))}\tfrom-cache.bin\n"
         val r = Vault.openWithKeys(FileBlobStore(dir), v.keys, Gcm.sealPacked(v.keys.enc, line.toByteArray()))
         assertNotNull("the 7-field line was used", r.entry("from-cache.bin"))
-        assertFalse(r.entry("from-cache.bin")!!.full)
+        assertEquals(1, r.entry("from-cache.bin")!!.fmt)
     }
 
     @Test fun recovery_afterAppDataIsWiped_withTheCodeOnly() {
