@@ -116,4 +116,20 @@ class SafStoreTest {
         assertArrayEquals(b, again.content("n.txt"))
         assertEquals(60, File(base, KeyFile.NAME).length())
     }
+
+    /** 1.1.0: what Tj moves into the vault folder with File Manager+ is hidden when Vault opens (copied in here). */
+    @Test fun foldersPutInTheVaultFolder_areHidden_throughThePicker() {
+        val v = Vault.create(store(), code)
+        File(base, "Trip/Day 1").mkdirs()
+        File(base, "Trip/a.jpg").writeBytes(Random(1).nextBytes(40_000))
+        File(base, "Trip/Day 1/b.mp4").writeBytes(Random(2).nextBytes(1_500_000))
+        File(base, "Empty").mkdirs()
+        val r = v.takeInbox("", System.currentTimeMillis() + 1000)
+        assertEquals(r.failed.toString(), 2, r.files)
+        assertEquals(setOf(".vk", ".nomedia", BlobStore.DATA_DIR), base.list()!!.toSet())
+        assertArrayEquals(Random(2).nextBytes(1_500_000), v.content("Trip/Day 1/b.mp4"))
+        val again = Vault.openWithCode(store(), code)
+        assertArrayEquals(Random(1).nextBytes(40_000), again.content("Trip/a.jpg"))
+        assertTrue(again.isDir("Empty"))
+    }
 }

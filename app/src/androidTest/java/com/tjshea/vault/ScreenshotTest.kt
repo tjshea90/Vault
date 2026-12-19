@@ -88,6 +88,7 @@ class ScreenshotTest {
         app.settings.treeUri = Uri.parse("content://com.android.externalstorage.documents/tree/primary%3Acache_data")
         app.settings.setPin("1234", Settings.Secrets(code, v.keys))
         app.settings.grid = false
+        app.settings.askedAccess = true
         app.settings.setLastDir(v.keys, "")
         inst.runOnMainSync { app.unlocked(v) }
         try {
@@ -112,6 +113,19 @@ class ScreenshotTest {
             app.settings.setLastDir(v.keys, "Documents")
             a = launch(MainActivity::class.java)
             shot("08-empty-folder")
+            // Vault's own picker for files and whole folders (with storage access, as after Tj allows it).
+            for (p in listOf(android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
+                runCatching { inst.uiAutomation.grantRuntimePermission(ctx.packageName, p) }
+            }
+            val ext = android.os.Environment.getExternalStorageDirectory()
+            File(ext, "Download/Summer trip/Day 1").mkdirs()
+            File(ext, "Download/Summer trip/beach.jpg").writeBytes(picture(120f))
+            File(ext, "Download/Private notes.txt").writeText("x")
+            val pick = launch(ImportActivity::class.java, clear = false) { putExtra(ImportActivity.EXTRA_DEST, "Vault") }
+            shot("09-add-picker")
+            pick.finish()
+            File(ext, "Download/Summer trip").deleteRecursively()
+            File(ext, "Download/Private notes.txt").delete()
             inst.runOnMainSync { app.lock() }
             shot("05-lock")
             a.finish()

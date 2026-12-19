@@ -4,8 +4,13 @@
 set -u
 PKG=com.tjshea.vault
 fail=0
-for C in OnDeviceTest SafStoreTest TapToOpenTest; do
+for C in OnDeviceTest SafStoreTest TapToOpenTest FileStoreTest; do
   echo "::group::$C"
+  if [ "$C" = FileStoreTest ]; then
+    # Direct storage access, as Tj allows it on the tablet (asked once by the app).
+    adb shell pm grant $PKG android.permission.READ_EXTERNAL_STORAGE
+    adb shell pm grant $PKG android.permission.WRITE_EXTERNAL_STORAGE
+  fi
   out=$(timeout 240 adb shell am instrument -w -e class "$PKG.$C" "$PKG.test/androidx.test.runner.AndroidJUnitRunner" 2>&1)
   rc=$?
   echo "$out"
