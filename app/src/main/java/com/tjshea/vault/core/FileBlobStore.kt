@@ -35,9 +35,18 @@ class FileBlobStore(val dir: File) : BlobStore {
 
     /** Stored files: everything not hidden in the data folder; in the folder itself, only stored names (1.0.3). */
     override fun list(): List<BlobInfo> =
-        (files(data).filter { !it.name.startsWith(".") } + files(dir).filter { BlobStore.isStoredName(it.name) }).map { info(it) }
+        (files(data).filter { !it.name.startsWith(".") } + files(dir).filter { storedInRoot(it) }).map { info(it) }
 
-    override fun legacy(): List<String> = files(dir).filter { BlobStore.isStoredName(it.name) }.map { it.name }
+    override fun legacy(): List<String> = files(dir).filter { storedInRoot(it) }.map { it.name }
+
+    /** A stored file left in the folder itself: a stored name AND a vault file's start or end (else it is Tj's). */
+    private fun storedInRoot(f: File): Boolean = BlobStore.isStoredName(f.name) && runCatching {
+        java.io.RandomAccessFile(f, "r").use { r ->
+            val head = ByteArray(8); val tail = ByteArray(8)
+            r.length() >= 8 && run { r.seek(0); r.readFully(head); r.seek(r.length() - 8); r.readFully(tail); true } &&
+                (head.contentEquals("TJVBLOB1".toByteArray()) || tail.contentEquals("TJVFOOT3".toByteArray()))
+        }
+    }.getOrDefault(true)
 
     override fun relocate(name: String): Boolean {
         data.mkdirs()
@@ -49,7 +58,11 @@ class FileBlobStore(val dir: File) : BlobStore {
     override fun temps(): List<BlobInfo> = named(BlobStore.TEMP_PREFIX)
 
     override fun named(prefix: String): List<BlobInfo> =
-        (files(data) + files(dir)).filter { it.name.startsWith(prefix) }.map { info(it) }
+        (listed(data) + listed(dir)).filter { BlobStore.isWorkingName(it.name, prefix) }.map { info(it) }
+
+    /** The files in [d]; throws when [d] exists but cannot be listed (an I/O error is never read as "no files"). */
+    private fun listed(d: File): List<File> =
+        (d.listFiles() ?: if (d.exists()) throw IOException("${d.name} cannot be listed") else emptyArray()).filter { it.isFile }
 
     override fun inRoot(name: String): Boolean = File(dir, name).isFile && !File(data, name).exists()
 
@@ -137,17 +150,23 @@ class FileBlobStore(val dir: File) : BlobStore {
         fun walk(d: File, rel: String) {
             for (c in d.listFiles().orEmpty().sortedBy { it.name }) {
                 val r = if (rel.isEmpty()) c.name else "$rel/${c.name}"
-                if (c.isDirectory) { out.add(InboxItem(r, true, 0, c.lastModified())); walk(c, r) }
+                if (c.isDirectory) { if (holdsVault(c)) continue; out.add(InboxItem(r, true, 0, c.lastModified())); walk(c, r) }
                 else if (c.isFile) out.add(InboxItem(r, false, c.length(), c.lastModified()))
             }
         }
         for (c in dir.listFiles().orEmpty().sortedBy { it.name }) {
             if (c.name.startsWith(".")) continue // the key file, .nomedia, the data folder, working files
-            if (c.isDirectory) { out.add(InboxItem(c.name, true, 0, c.lastModified())); walk(c, c.name) }
-            else if (c.isFile && !BlobStore.isStoredName(c.name)) out.add(InboxItem(c.name, false, c.length(), c.lastModified()))
+            if (c.isDirectory) {
+                // Never another vault (or a copy of this one), never the Android folder of a storage root.
+                if (holdsVault(c) || (c.name.equals("Android", true) && (File(c, "data").isDirectory || File(c, "obb").isDirectory))) continue
+                out.add(InboxItem(c.name, true, 0, c.lastModified())); walk(c, c.name)
+            }
+            else if (c.isFile && !storedInRoot(c)) out.add(InboxItem(c.name, false, c.length(), c.lastModified()))
         }
         return out
     }
+
+    private fun holdsVault(d: File): Boolean = File(d, KeyFile.NAME).isFile
 
     private fun inboxFile(rel: String): File {
         if (rel.isEmpty() || rel.split('/').any { it == ".." || it == "." || it.isEmpty() }) throw IOException("Bad name $rel")
@@ -176,4 +195,13 @@ class FileBlobStore(val dir: File) : BlobStore {
         val inside = runCatching { src.canonicalPath.startsWith(dir.canonicalPath + File.separator) }.getOrDefault(true)
         return (!inside && src.isFile && !dst.exists() && src.renameTo(dst)).also { if (it) { syncDir(data); syncDir(src.parentFile) } }
     }
+
+    override fun moveOutFile(name: String, path: String): Boolean {
+        val src = File(data, name)
+        val dst = File(path)
+        return (src.isFile && !dst.exists() && dst.parentFile?.isDirectory == true && src.renameTo(dst))
+            .also { if (it) { syncDir(data); syncDir(dst.parentFile) } }
+    }
+
+    override fun returnToInbox(name: String, rel: String): Boolean = moveOutFile(name, inboxFile(rel).path)
 }

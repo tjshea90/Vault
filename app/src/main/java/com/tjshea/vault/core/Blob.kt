@@ -84,6 +84,12 @@ interface BlobStore {
      */
     fun moveInFile(path: String, name: String): Boolean = false
 
+    /** Undoes [moveInFile] or [adoptInbox] for a file Vault could not take in: [name] goes back to [path] (never over a file). */
+    fun moveOutFile(name: String, path: String): Boolean = false
+
+    /** Puts [name] back at [rel] in the folder itself (see [moveOutFile]). */
+    fun returnToInbox(name: String, rel: String): Boolean = false
+
     companion object {
         /** The hidden folder inside the vault folder that holds the stored files (from 1.0.4). */
         const val DATA_DIR = ".data"
@@ -98,6 +104,8 @@ interface BlobStore {
         private val STORED = Regex("[0-9a-f]{20}")
         /** True for the name of a stored file (20 hex digits); anything else in the folder itself is Tj's. */
         fun isStoredName(name: String) = STORED.matches(name)
+        /** True for a working file of the vault: [prefix] then a stored file's id (never a file of Tj's like ".j-notes"). */
+        fun isWorkingName(name: String, prefix: String) = name.startsWith(prefix) && isStoredName(name.substring(prefix.length))
     }
 }
 

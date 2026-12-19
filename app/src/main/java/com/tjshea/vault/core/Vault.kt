@@ -10,6 +10,8 @@ class CancelledException : IOException("Cancelled")
 class NoSpaceException(msg: String) : IOException(msg)
 class WrongCodeException : IOException("That recovery code does not open this vault")
 class NoVaultException : IOException("No vault in this folder")
+/** A file moved in whose start or end did not read back as it was before the move. */
+class CheckFailedException(msg: String) : IOException(msg)
 
 /** One file or folder as Tj sees it. A folder with [blob] null exists only because files sit inside it. */
 class Entry(
@@ -104,6 +106,8 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
             return if (s <= 0) 0.0 else total / 1048576.0 / s
         }
         private const val SPACE_MARGIN = 16L * 1024 * 1024
+        /** A move note with no moving file and no stored file is kept this long (a listing can miss a file). */
+        private const val NOTE_AGE_MS = 30L * 24 * 3600 * 1000
         /** Unfinished files older than this are left from a copy that was cut off, and are removed. */
         private const val TEMP_AGE_MS = 60 * 60 * 1000L
         /** Where a file goes when its name could not be read back (its header was damaged). */
@@ -125,16 +129,14 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         fun openWithCode(store: BlobStore, typed: String, cache: ByteArray? = null): Vault {
             val code = RecoveryCode.normalize(typed) ?: throw WrongCodeException()
             val kf = KeyFile.parseOrNull(store.readKeyFile())
-            if (kf != null) {
-                val keys = kf.unlock(code) ?: throw WrongCodeException()
-                return Vault(store, keys, kf.salt).also { it.load(cache) }
-            }
-            // No usable key file: take the salt from a stored file and prove the code on it.
-            val salt = findSalt(store) ?: throw NoVaultException()
-            val keys = VaultKeys.derive(code, salt)
-            if (!opensAFile(store, keys, salt)) throw WrongCodeException()
-            store.writeKeyFile(KeyFile(VaultKeys.ITERATIONS, salt, keys.verifier).bytes())
-            return Vault(store, keys, salt).also { it.load(cache) }
+            // a key file that parses but is damaged (iterations, salt, verifier) no longer stops here.
+            val keys = kf?.takeIf { it.iterations in 1_000..10_000_000 }?.unlock(code)
+            if (kf != null && keys != null) return Vault(store, keys, kf.salt).also { it.load(cache) }
+            // No usable key file (lost, cut off, or no longer matching): the stored files carry the salt.
+            val (salt, k) = saltThatOpens(store) { VaultKeys.derive(code, it) }
+                ?: throw if (kf != null || findSalt(store) != null) WrongCodeException() else NoVaultException()
+            store.writeKeyFile(KeyFile(VaultKeys.ITERATIONS, salt, k.verifier).bytes())
+            return Vault(store, k, salt).also { it.load(cache) }
         }
 
         /**
@@ -143,14 +145,45 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
          */
         fun openWithKeys(store: BlobStore, keys: VaultKeys, cache: ByteArray? = null): Vault {
             val kf = KeyFile.parseOrNull(store.readKeyFile())
-            if (kf != null) {
-                if (!keys.matches(kf.verifier)) throw WrongCodeException()
+            if (kf != null && keys.matches(kf.verifier)) {
+                // the verifier does not cover the salt; trust the key file's salt only when a stored
+                // file carries it (or there are none yet), else take the salt of the files these keys open.
+                if (saltInFiles(store, kf.salt)) return Vault(store, keys, kf.salt).also { it.load(cache) }
+                saltThatOpens(store) { keys }?.let { (salt, _) ->
+                    store.writeKeyFile(KeyFile(VaultKeys.ITERATIONS, salt, keys.verifier).bytes())
+                    return Vault(store, keys, salt).also { it.load(cache) }
+                }
                 return Vault(store, keys, kf.salt).also { it.load(cache) }
             }
-            val salt = findSalt(store) ?: throw NoVaultException()
-            if (!opensAFile(store, keys, salt)) throw WrongCodeException()
+            val (salt, _) = saltThatOpens(store) { keys }
+                ?: throw if (kf != null || findSalt(store) != null) WrongCodeException() else NoVaultException()
             store.writeKeyFile(KeyFile(VaultKeys.ITERATIONS, salt, keys.verifier).bytes())
             return Vault(store, keys, salt).also { it.load(cache) }
+        }
+
+        /** True when a stored file carries [salt], or when there are no stored files yet. */
+        private fun saltInFiles(store: BlobStore, salt: ByteArray): Boolean {
+            var any = false
+            for (st in stamps(store)) {
+                val s = saltOf(st) ?: continue
+                any = true
+                if (s.contentEquals(salt)) return true
+            }
+            return !any
+        }
+
+        /** The salt (and keys) of the stored files that [keysFor] opens: each distinct salt is tried, a few at most. */
+        private fun saltThatOpens(store: BlobStore, keysFor: (ByteArray) -> VaultKeys): Pair<ByteArray, VaultKeys>? {
+            val tried = ArrayList<ByteArray>()
+            for (st in stamps(store)) {
+                val s = saltOf(st) ?: continue
+                if (tried.any { it.contentEquals(s) }) continue
+                tried.add(s)
+                val k = keysFor(s)
+                if (opensAFile(store, k, s)) return s to k
+                if (tried.size >= 8) break
+            }
+            return null
         }
 
         /** The header (v1, v2, folders) or footer (v3) of each stored file: (true for a footer, its bytes). */
@@ -200,8 +233,17 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         }
 
         fun sanitizeName(raw: String): String {
-            val s = raw.map { c -> if (c == '/' || c == '\\' || c.code < 32 || c == '\u007f') '_' else c }
-                .joinToString("").trim().take(200)
+            val cleaned = raw.map { c -> if (c == '/' || c == '\\' || c.code < 32 || c == '\u007f') '_' else c }.joinToString("").trim()
+            // at most 200 characters and 240 UTF-8 bytes, never cutting a character (an emoji) in half.
+            val sb = StringBuilder()
+            var i = 0; var chars = 0; var bytes = 0
+            while (i < cleaned.length && chars < 200) {
+                val cp = cleaned.codePointAt(i)
+                val n = when { cp < 0x80 -> 1; cp < 0x800 -> 2; cp < 0x10000 -> 3; else -> 4 }
+                if (bytes + n > 240) break
+                sb.appendCodePoint(cp); i += Character.charCount(cp); chars++; bytes += n
+            }
+            val s = sb.toString().trim()
             return when (s) {
                 "", ".", ".." -> "unnamed"
                 else -> s
@@ -318,7 +360,8 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
             if (now - t.lastModified <= TEMP_AGE_MS) continue
             // A copy written and checked, but cut off before its last step (the rename): kept, never thrown away,
             // unless the same file is already there (an upgrade or copy whose old copy is still listed).
-            val kept = runCatching { completeTemp(t) }.getOrNull()
+            // Could not be read now (an I/O error): left for a later open, never taken for an unfinished copy.
+            val kept = try { completeTemp(t) } catch (e: Exception) { continue }
             val same = kept != null && fresh[kept.path]?.let { it.size == kept.size && it.modified == kept.modified && it.fmt == 3 } == true
             if (kept == null || same) { runCatching { store.delete(t.name) }; continue }
             if (!store.rename(t.name, kept.blob!!)) continue
@@ -350,8 +393,8 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
     private fun completeTemp(t: BlobInfo): Entry? {
         if (t.length < BlobFooter.SIZE) return null
         val b = ByteArray(BlobFooter.SIZE)
-        store.openRead(t.name).use { f -> if (!readFully(f, t.length - BlobFooter.SIZE, b)) return null }
-        val ft = BlobFooter.parse(b, keys.enc)
+        store.openRead(t.name).use { f -> if (!readFully(f, t.length - BlobFooter.SIZE, b)) throw IOException("${t.name} is short") }
+        val ft = runCatching { BlobFooter.parse(b, keys.enc) }.getOrNull() ?: return null
         if (!ft.salt.contentEquals(salt) || ft.state != 0 || t.length != ft.length + ft.backup + BlobFooter.SIZE) return null
         val blob = t.name.removePrefix(BlobStore.TEMP_PREFIX)
         if (!BlobStore.isStoredName(blob)) return null
@@ -679,7 +722,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
      * goes in at once. A crash or power cut at any point is finished the next time the vault opens (see BlobFooter);
      * nothing is ever scrambled twice and the file is never lost.
      */
-    fun adopt(dir: String, name: String, modified: Long, length: Long, moveIn: (String) -> Boolean): Entry? {
+    fun adopt(dir: String, name: String, modified: Long, length: Long, moveBack: ((String) -> Boolean)? = null, moveIn: (String) -> Boolean): Entry? {
         if (length < 0) return null
         val free = store.freeSpace()
         if (free >= 0 && free < BlobFooter.HEAD + BlobFooter.TAIL + BlobFooter.SIZE + SPACE_MARGIN) return null
@@ -712,7 +755,16 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
                     throw c
                 } catch (t: Throwable) {
                     // The file is in the vault's folder already: finish it from where it stopped, right now.
-                    finishOne(mName, id) ?: throw IOException("$name is in the vault now, but could not be finished yet; it will be when Vault opens again")
+                    val done = finishOne(mName, id) ?: run {
+                        if (undoMove(mName, id, moveBack)) throw IOException("$name could not be moved in; it was left where it was")
+                        throw IOException("$name is in the vault now, but could not be finished yet; it will be when Vault opens again")
+                    }
+                    if (t is CheckFailedException) {
+                        put(done)
+                        changed()
+                        throw IOException("$name is in the vault, but its start or end did not read back as it was; open it to check it")
+                    }
+                    done
                 }
             }
             put(e)
@@ -744,13 +796,47 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
     private fun finishOne(mName: String, id: String): Entry? = runCatching {
         val j = journalOf(id)
         store.openReadWrite(mName).use { f -> recoverMove(f, id, j) }
+        // The name is read (and, when its sealed copy is damaged, written again from the note) before the notes go.
+        val b = ByteArray(BlobFooter.SIZE)
+        val len = store.openRead(mName).use { f -> if (!readFully(f, f.length - BlobFooter.SIZE, b)) throw IOException("short"); f.length }
+        val ft = runCatching { BlobFooter.parse(b, keys.enc) }.getOrNull() ?: run {
+            val p = BlobFooter.peek(b) ?: throw IOException("A stored file is damaged")
+            val note = j ?: throw IOException("A stored file is damaged")
+            writeName(mName, false, p.iv, note.path, note.modified, 3)
+            BlobFooter(p.salt, p.iv, p.length, p.backup, p.state, note.path, note.modified)
+        }
         if (!store.rename(mName, id)) return@runCatching null
         dropJournals(id)
-        val b = ByteArray(BlobFooter.SIZE)
-        val len = store.openRead(id).use { f -> if (!readFully(f, f.length - BlobFooter.SIZE, b)) throw IOException("short"); f.length }
-        val ft = BlobFooter.parse(b, keys.enc)
         Entry(id, false, ft.path, ft.length, ft.modified, len, -1, ft.iv, 3)
     }.getOrNull()
+
+    /**
+     * After a move in that could not be finished: when the file is still exactly as it was (no footer reached it, and
+     * any bytes after it are the start of its own backup), it is cut back and moved back where it came from with
+     * [moveBack], so it never sits hidden and unlisted. True when it was moved back.
+     */
+    private fun undoMove(mName: String, id: String, moveBack: ((String) -> Boolean)?): Boolean {
+        if (moveBack == null) return false
+        val j = journalOf(id) ?: return false
+        val unchanged = runCatching {
+            store.openReadWrite(mName).use { f ->
+                val len = f.length
+                if (len >= BlobFooter.SIZE) {
+                    val b = ByteArray(BlobFooter.SIZE)
+                    if (!readFully(f, len - BlobFooter.SIZE, b)) return@use false
+                    if (BlobFooter.peek(b) != null) return@use false // a footer: scrambling may have begun
+                }
+                when {
+                    len == j.length -> true
+                    len > j.length && j.iv != null && isCutBackup(f, j.length, len, j.iv) -> { f.truncate(j.length); f.sync(); true }
+                    else -> false
+                }
+            }
+        }.getOrDefault(false)
+        if (!unchanged || !runCatching { moveBack(mName) }.getOrDefault(false)) return false
+        dropJournals(id)
+        return true
+    }
 
     private fun readJournal(name: String): MoveJournal? = runCatching {
         store.openRead(name).use { f ->
@@ -793,7 +879,8 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         f.write(len + b, fb, 0, fb.size)
         f.sync()
         step(3)
-        settle(f, footer)
+        // The head and tail are written from memory: the backup on the disk is only for a finish after a cut-off.
+        settle(f, footer, mem = hb to tb)
         // Read back: the footer opens, and the scrambled parts unscramble to what was there.
         val back = ByteArray(BlobFooter.SIZE)
         if (!readFully(f, f.length - BlobFooter.SIZE, back)) throw IOException("The moved file could not be read back")
@@ -804,7 +891,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         if (!readFully(f, 0, h2) || !readFully(f, len - t, t2)) throw IOException("The moved file could not be read back")
         sc.apply(0, h2, 0, h)
         sc.apply(len - t, t2, 0, t)
-        if (CRC32().also { it.update(h2); it.update(t2) }.value != want) throw IOException("The moved file did not check out")
+        if (CRC32().also { it.update(h2); it.update(t2) }.value != want) throw CheckFailedException("The moved file did not check out")
         return ft
     }
 
@@ -813,7 +900,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
      * and sets the state to 0; then drops a backup of at least a footer's size. Safe to repeat at any point.
      * [known] is the footer when it is already parsed (else it is read, and [fallback] names it if its name is lost).
      */
-    private fun settle(f: RandomFile, known: BlobFooter? = null, fallback: MoveJournal? = null) {
+    private fun settle(f: RandomFile, known: BlobFooter? = null, fallback: MoveJournal? = null, mem: Pair<ByteArray, ByteArray>? = null) {
         val at = f.length - BlobFooter.SIZE
         val raw = ByteArray(BlobFooter.SIZE)
         if (at < 0 || !readFully(f, at, raw)) throw IOException("A stored file is damaged")
@@ -823,9 +910,9 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         val t = BlobFooter.tail(len).toInt()
         if (p.state == 1) {
             if (p.backup != h + t) throw IOException("A stored file is damaged")
-            val hb = ByteArray(h)
-            val tb = ByteArray(t)
-            if (!readFully(f, len, hb) || !readFully(f, len + h, tb)) throw IOException("A stored file is damaged")
+            val hb = mem?.first ?: ByteArray(h)
+            val tb = mem?.second ?: ByteArray(t)
+            if (mem == null && (!readFully(f, len, hb) || !readFully(f, len + h, tb))) throw IOException("A stored file is damaged")
             f.write(0, hb, 0, h)
             f.write(len - t, tb, 0, t)
             f.sync()
@@ -859,11 +946,16 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
             if (store.inRoot(m.name) && !store.relocate(m.name)) continue
             finishOne(m.name, id)
         }
-        // Notes without a file: the move never happened, or it finished but the note was not removed.
+        // Notes without a moving file: removed when the move finished (its stored file is there), or when the note is a
+        // month old, or when it cannot be read (torn). A listing that missed a moving file (an I/O error) must never
+        // cost a pending move its note.
         val moving = store.named(BlobStore.MOVING_PREFIX).map { it.name.removePrefix(BlobStore.MOVING_PREFIX) }.toSet()
+        val stored = store.list().map { it.name }.toSet()
+        val old = System.currentTimeMillis() - NOTE_AGE_MS
         for (prefix in listOf(BlobStore.JOURNAL_PREFIX, BlobStore.FIX_PREFIX)) for (j in store.named(prefix)) {
             val id = j.name.removePrefix(prefix)
-            if (id !in moving && id !in busy) runCatching { store.delete(j.name) }
+            if (id in moving || id in busy) continue
+            if (id in stored || (j.lastModified in 1 until old) || readJournal(j.name) == null) runCatching { store.delete(j.name) }
         }
     }
 
@@ -876,14 +968,25 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
                 settle(f, null, j)
                 return
             }
+            // our own conversion (its footer carries the note's IV) under a salt that is not this
+            // vault's means the vault was opened with a wrong salt: never convert it a second time.
+            if (p != null && j?.iv != null && p.iv.contentEquals(j.iv) && len == p.length + p.backup + BlobFooter.SIZE) {
+                throw IOException("A move under way does not match this vault's key file")
+            }
         }
         // No footer reached the disk: nothing in the file was changed yet. Bytes after its noted length are cut off
         // from the backup only when they are that backup's start (worked out from the file and the noted IV);
         // otherwise they are the file's own (it grew before it was moved) and are kept.
-        val note = j ?: MoveJournal(childPath(RECOVERED, id), System.currentTimeMillis(), len)
+        val note = j ?: MoveJournal(childPath(RECOVERED, id), System.currentTimeMillis(), len, Rand.bytes(16))
         val real = when {
             len > note.length && note.iv != null && isCutBackup(f, note.length, len, note.iv) -> { f.truncate(note.length); f.sync(); note }
             else -> note.with(len)
+        }
+        // A length or IV that no note holds yet is noted before anything changes: if this finish is cut off too, the
+        // next open must find its footer and backup again, not take them for the file's own bytes.
+        if (j == null || real.length != j.length) {
+            runCatching { store.delete(BlobStore.FIX_PREFIX + id) }
+            writeJournal(BlobStore.FIX_PREFIX + id, real)
         }
         convert(f, real)
     }
@@ -907,7 +1010,9 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         val n = minOf(extra, b.toLong()).toInt()
         val got = ByteArray(n)
         if (!readFully(f, length, got)) return false
-        for (i in 0 until n) if (got[i] != want[i]) return false
+        // A byte still zero is a part of the backup that never reached the disk (a power cut can leave the file longer
+        // than what was written into it); anything else that differs is the file's own.
+        for (i in 0 until n) if (got[i] != want[i] && got[i] != 0.toByte()) return false
         return true
     }
 
@@ -953,7 +1058,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
             val dir = made[parentOf(f.rel)] ?: continue
             onFile(f.name)
             try {
-                val e = adopt(dir, f.name, f.lastModified, f.length) { tmp -> store.adoptInbox(f.rel, tmp, f.length, f.lastModified) }
+                val e = adopt(dir, f.name, f.lastModified, f.length, { store.returnToInbox(it, f.rel) }) { tmp -> store.adoptInbox(f.rel, tmp, f.length, f.lastModified) }
                 if (e == null) {
                     store.openInbox(f.rel).use { importStream(dir, f.name, it, f.length, f.lastModified, {}, cancelled) }
                     if (!store.deleteInbox(f.rel)) r.failed.add("${f.name}: it is in the vault now, but the original could not be removed")

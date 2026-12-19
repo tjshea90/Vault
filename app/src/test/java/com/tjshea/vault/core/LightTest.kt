@@ -287,7 +287,7 @@ class LightTest {
         val dir = tmp.newFolder("v")
         val v = Vault.create(FileBlobStore(dir), code)
         val name = Rand.hex(10)
-        put(dir, name, data(10)) // a 1.0.3 stored file's name: not Tj's
+        put(dir, name, "TJVBLOB1".toByteArray() + data(10)) // a 1.0.3 stored file (it starts with the header): not Tj's
         assertTrue(v.store.inbox().isEmpty())
     }
 

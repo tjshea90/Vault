@@ -230,7 +230,7 @@ class Transfers(
     private fun moveInPath(f: File, destDir: String, name: String, job: Job): Boolean {
         val len = f.length()
         val path = f.path
-        v.adopt(destDir, name, f.lastModified(), len) { tmp -> v.store.moveInFile(path, tmp) } ?: return false
+        v.adopt(destDir, name, f.lastModified(), len, { v.store.moveOutFile(it, path) }) { tmp -> v.store.moveInFile(path, tmp) } ?: return false
         job.add(minOf(len, Int.MAX_VALUE.toLong()).toInt())
         synchronized(movedPaths) { movedPaths.add(path) }
         return true
