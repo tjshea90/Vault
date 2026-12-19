@@ -446,22 +446,51 @@ class VaultTest {
         val dir = File(target, "vault").apply { deleteRecursively(); mkdirs() }
         val expected = File(target, "expected").apply { deleteRecursively(); mkdirs() }
         val v = Vault.create(FileBlobStore(dir), code)
-        val files = mapOf("Movies/clip.mp4" to data(150_000, 7), "notes.txt" to "hello vault".toByteArray(), "Docs/Tax/empty.bin" to ByteArray(0))
+        val H = BlobFooter.HEAD; val T = BlobFooter.TAIL
+        fun expect(p: String, b: ByteArray) = File(expected, p).apply { parentFile.mkdirs(); writeBytes(b) }
+        val files = mapOf(
+            "Movies/clip.mp4" to data(150_000, 7), "notes.txt" to "hello vault".toByteArray(), "Docs/Tax/empty.bin" to ByteArray(0),
+            "Movies/long film.mkv" to data(H + T + 77_777, 11),
+        )
         for ((p, b) in files) {
             v.add(parentOf(p), p.substringAfterLast('/'), b)
-            File(expected, p).apply { parentFile.mkdirs(); writeBytes(b) }
+            expect(p, b)
         }
         v.mkdir("", "Empty folder"); File(expected, "Empty folder").mkdirs()
-        // One file as 1.0.3 kept it (in the folder itself, only its start scrambled): the tool reads both.
+        // Moved in by renaming (1.1.0), big (its backup dropped) and small (its backup kept).
+        for ((name, n) in listOf("moved big.mp4" to H + T + 4321, "moved small.txt" to 700)) {
+            val src = File(target, "src-$name").apply { writeBytes(data(n, n)) }
+            assertNotNull(v.adopt("Moved", name, 1_650_000_000_000, n.toLong()) { v.store.moveInFile(src.path, it) })
+            expect("Moved/$name", data(n, n))
+        }
+        // Moves cut off: after the backup (no footer yet), and while the start and end were being scrambled.
+        for ((step, n) in listOf(2 to H + 999, 4 to H + T + 31)) {
+            val src = File(target, "src-cut$step").apply { writeBytes(data(n, step)) }
+            v.crashAt = step
+            try { v.adopt("Cut", "cut at $step.bin", 5, n.toLong()) { v.store.moveInFile(src.path, it) }; fail() } catch (_: Vault.Crash) {}
+            v.crashAt = 0
+            expect("Cut/cut at $step.bin", data(n, step))
+        }
+        // One file as 1.0.3 kept it (in the folder itself, only its start scrambled) and one as 1.0.4 (whole AES).
         val old = data(200_000, 9)
         writeV1(dir, v, "Old/from-103.bin", old)
-        File(expected, "Old/from-103.bin").apply { parentFile.mkdirs(); writeBytes(old) }
+        expect("Old/from-103.bin", old)
+        val kf = KeyFile.parse(File(dir, KeyFile.NAME).readBytes())
+        val v2 = data(300_000, 12)
+        val iv = Rand.bytes(16)
+        File(File(dir, BlobStore.DATA_DIR), Rand.hex(10)).writeBytes(
+            BlobHeader(false, kf.salt, iv, "Old/from-104.bin", 5, full = true).bytes(v.keys.enc) +
+                v2.copyOf().also { Scrambler(v.keys.enc, iv, it.size.toLong(), full = true).apply(0, it, 0, it.size) })
+        expect("Old/from-104.bin", v2)
+        // Put in the folder with a file manager, not hidden yet: plain, copied as it is.
+        File(dir, "Dropped/loose.txt").apply { parentFile.mkdirs(); writeText("not hidden yet") }
+        expect("Not yet hidden/Dropped/loose.txt", "not hidden yet".toByteArray())
         File(target, "code.txt").writeText(RecoveryCode.format(code))
     }
 
     @Test fun scrambleSpeed_isMeasured() {
         val mbs = Vault.scrambleSpeed()
         assertTrue("speed $mbs", mbs > 1.0)
-        println("whole-content scrambling on this machine: ${"%.0f".format(mbs)} MB/s")
+        println("light unscrambling on this machine: ${"%.0f".format(mbs)} MB/s")
     }
 }
