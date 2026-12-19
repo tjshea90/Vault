@@ -118,7 +118,7 @@ class DataSafetyDeviceTest {
         Transfers(ctx.contentResolver, v, null).importTree(tree, "", true, job)
         assertTrue(File(old, KeyFile.NAME).isFile)
         assertTrue(File(old, "0123456789abcdef0123").isFile)
-        assertTrue(v.entry("Stuff/photo.jpg") != null)
+        assertTrue("failed=${job.failed} kept=${job.kept} vault=${v.descendants("").map { it.path }}", v.entry("Stuff/photo.jpg") != null)
         assertEquals(null, v.entry("Stuff/OldVault"))
         // Picking the vault's folder itself is refused outright.
         val tree2 = DocumentsContract.buildTreeDocumentUri(TestTreeProvider.AUTHORITY, "${TestTreeProvider.ROOT_ID}/Stuff/OldVault")
