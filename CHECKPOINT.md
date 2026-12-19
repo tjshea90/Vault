@@ -20,7 +20,7 @@
   reads pictures and text straight from the vault (Android's file bridge failed intermittently on the emulator); the
   provider retries the bridge and no longer leaks its open count.
 
-- 1.1.1 (2026-12-19, Tj: "full pass to make sure nothing will corrupt files or cause data loss"): three
+- 1.1.1 (released 2026-12-19, versionCode 51, CN=Vault: https://github.com/tjshea90/Vault/releases/tag/v1.1.1; Tj: "full pass to make sure nothing will corrupt files or cause data loss"): three
   independent reviews (storage core, app, recovery; notes in the task folder review-*.md). Fixed: damaged .vk no
   longer locks the vault (salts from the files; PC tool too), cut-off recoveries note their length/IV, failed
   read-backs reported, unfinished moves put back, orphan notes kept a month, Tj's own 20-hex/dot files left alone,
@@ -37,8 +37,9 @@
 - Unverified: whether File Manager+ lists third-party storage providers; FM+ shares cannot delete the original (the app says so).
 
 ## Next
-- Tj installs 1.1.0 over 1.0.4 and checks: allow file access when asked; old files still open; add a whole folder
-  with "Add files and folders"; move a folder into the vault folder with File Manager+, reopen Vault, say yes once,
-  and it is hidden; photos and a video open at once; the vault folder looks empty in File Manager+.
+- Tj installs 1.1.1 over 1.1.0 and checks: old files open; About shows the full folder path; add a folder; move a
+  folder into the vault folder with File Manager+ and reopen; delete a few selected files and see their names listed.
 - Unverified on the real tablet: File Manager+'s own picker paths (pathOfUri), real speed on the MT8168, rename on
-  its real storage (falls back to copying if it fails).
+  its real storage (falls back to copying if it fails). Known, not fixed (no loss): a save from another app into the
+  Vault place is confirmed to that app before Vault has finished storing it; a cut-off export can leave a hidden
+  .vault-part- file in the destination.
