@@ -74,7 +74,11 @@ class ShareActivity : Activity() {
         }
         app.main.post(tick)
         app.jobs.execute {
-            val err = runCatching { Transfers(contentResolver, v, app.settings.treeUri, Stores.hasFileAccess(this)).importUris(uris, "", true, job) }.exceptionOrNull()
+            val t = Transfers(contentResolver, v, app.settings.treeUri, Stores.hasFileAccess(this))
+            app.running.add(job)
+            val err = runCatching { t.importUris(uris, "", true, job) }.exceptionOrNull()
+            app.running.remove(job)
+            Stores.forget(this, t.movedPaths)
             app.main.post {
                 runCatching { p.dialog.dismiss() }
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

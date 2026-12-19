@@ -174,7 +174,7 @@ class VaultProvider : DocumentsProvider() {
         private var released = false
         override fun onGetSize(): Long = r.size
         override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
-            if (VaultApp.app.vault !== v) throw ErrnoException("read", OsConstants.EACCES)
+            if (VaultApp.app.vault !== v) { android.util.Log.w("Vault", "read refused: the vault is locked or was reopened"); throw ErrnoException("read", OsConstants.EACCES) }
             if (offset >= r.size) return 0
             try {
                 var done = 0
@@ -185,6 +185,7 @@ class VaultProvider : DocumentsProvider() {
                 }
                 return done
             } catch (t: Throwable) {
+                android.util.Log.w("Vault", "read failed at $offset+$size", t)
                 throw ErrnoException("read", OsConstants.EIO)
             }
         }

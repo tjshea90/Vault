@@ -169,9 +169,11 @@ class ImportActivity : Activity() {
             afterList()
             return
         }
+        val atRoot = roots.any { it.second.path == dir.path }
         loader.execute {
             val kids = dir.listFiles().orEmpty()
-                .filter { !it.name.startsWith(".") && !isVaultOrInside(it) }
+                // Not shown: hidden files, other apps' own folder (Android), and any vault folder.
+                .filter { !it.name.startsWith(".") && !(atRoot && it.name == "Android") && !isVaultOrInside(it) && !(it.isDirectory && Stores.holdsVault(it)) }
                 .map { f ->
                     val d = f.isDirectory
                     Item(f, d, f.name, if (d) 0 else f.length(), f.lastModified(), if (d) (f.list()?.count { !it.startsWith(".") } ?: 0) else -1)

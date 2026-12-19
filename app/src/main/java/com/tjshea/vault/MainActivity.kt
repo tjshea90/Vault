@@ -44,7 +44,7 @@ class MainActivity : Activity() {
         private const val REQ_PICK_IN = 14
         private const val REQ_ACCESS = 15
         /** Files put in the vault folder this recently may still be being copied there: they wait. */
-        private const val INBOX_SETTLE_MS = 10_000L
+        private const val INBOX_SETTLE_MS = 60_000L
     }
 
     private val app get() = VaultApp.app
@@ -478,7 +478,8 @@ class MainActivity : Activity() {
                 if (paths.isEmpty()) return
                 val target = dir
                 runJob(if (move) "Moving into Vault" else "Copying into Vault", if (move) "Moved into Vault" else "Copied into Vault") { v, job ->
-                    transfers(v).importPaths(paths, target, move, job)
+                    val t = transfers(v)
+                    try { t.importPaths(paths, target, move, job) } finally { Stores.forget(this, t.movedPaths) }
                 }
             }
             REQ_FILES -> {
@@ -488,7 +489,8 @@ class MainActivity : Activity() {
                 if (uris.isNotEmpty()) importAsk(uris.size.let { if (it == 1) "1 file" else "$it files" }) { move ->
                     val target = dir
                     runJob("Moving into Vault", if (move) "Moved into Vault" else "Copied into Vault") { v, job ->
-                        transfers(v).importUris(uris, target, move, job)
+                        val t = transfers(v)
+                        try { t.importUris(uris, target, move, job) } finally { Stores.forget(this, t.movedPaths) }
                     }
                 }
             }
@@ -497,7 +499,8 @@ class MainActivity : Activity() {
                 importAsk("this folder and everything in it") { move ->
                     val target = dir
                     runJob("Moving into Vault", if (move) "Moved into Vault" else "Copied into Vault") { v, job ->
-                        transfers(v).importTree(tree, target, move, job)
+                        val t = transfers(v)
+                        try { t.importTree(tree, target, move, job) } finally { Stores.forget(this, t.movedPaths) }
                     }
                 }
             }
@@ -562,9 +565,9 @@ class MainActivity : Activity() {
     /**
      * Hides what Tj put straight into the vault folder (with File Manager+: Move or Copy, then Paste there):
      * files and whole folders go into the top of the vault, keeping their folders. Something still being copied
-     * there waits, and is looked at again shortly.
+     * there waits, and is looked at again shortly (a few times). The first time, Tj is asked.
      */
-    private fun checkInbox() {
+    private fun checkInbox(again: Int = 0) {
         val v = app.vault ?: return
         if (inboxBusy || progress != null) return
         inboxBusy = true
@@ -573,19 +576,37 @@ class MainActivity : Activity() {
             app.main.post {
                 inboxBusy = false
                 if (items.isEmpty() || app.vault !== v || isFinishing) return@post
-                val files = items.count { !it.isDir }
-                var waiting = 0
-                runJob("Hiding new files", "Hidden in Vault") { vv, job ->
-                    job.totalItems = files
-                    job.totalBytes = items.filter { !it.isDir }.sumOf { it.length }
-                    val r = vv.takeInbox("", System.currentTimeMillis() - INBOX_SETTLE_MS, { n -> job.current = n; job.doneItems++ }, { job.cancelled })
-                    job.doneItems = r.files + r.failed.size
-                    job.doneBytes = job.totalBytes
-                    job.failed.addAll(r.failed)
-                    waiting = r.waiting
-                }
-                app.main.postDelayed({ if (waiting > 0 && app.vault === v) checkInbox() }, INBOX_SETTLE_MS + 2_000)
+                if (!settings.inboxOk) { askInbox(items); return@post }
+                takeInbox(v, items, again)
             }
+        }
+    }
+
+    private fun askInbox(items: List<com.tjshea.vault.core.InboxItem>) {
+        val files = items.count { !it.isDir }
+        val tops = items.filter { '/' !in it.rel }.take(6).joinToString("\n") { "• " + it.name }
+        Ui.dialog(this).setTitle("Hide what is in the vault folder?")
+            .setMessage("${if (files == 1) "1 file is" else "$files files are"} in the folder \"${app.vault?.store?.label}\" but not hidden yet:\n$tops\n\nVault can hide them now, and from now on hide anything you move into that folder with File Manager+ each time it opens.")
+            .setPositiveButton("Hide them") { _, _ -> settings.inboxOk = true; checkInbox() }
+            .setNegativeButton("Not now", null)
+            .show()
+    }
+
+    private fun takeInbox(v: Vault, items: List<com.tjshea.vault.core.InboxItem>, again: Int) {
+        val files = items.count { !it.isDir }
+        var waiting = 0
+        val base = (v.store as? com.tjshea.vault.core.FileBlobStore)?.dir
+        runJob("Hiding new files", "Hidden in Vault", after = {
+            if (base != null) Stores.forget(this, items.filter { !it.isDir }.map { java.io.File(base, it.rel).path })
+            if (waiting > 0 && again < 5) app.main.postDelayed({ if (app.vault === v && !isFinishing) checkInbox(again + 1) }, INBOX_SETTLE_MS)
+        }) { vv, job ->
+            job.totalItems = files
+            job.totalBytes = items.filter { !it.isDir }.sumOf { it.length }
+            val r = vv.takeInbox("", System.currentTimeMillis() - INBOX_SETTLE_MS, { n -> job.current = n; job.doneItems++ }, { job.cancelled })
+            job.doneItems = r.files + r.failed.size
+            job.doneBytes = job.totalBytes
+            job.failed.addAll(r.failed)
+            waiting = r.waiting
         }
     }
 
@@ -614,9 +635,10 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------ jobs
 
     /** Runs a long job with a progress dialog and the screen kept on, then says how it went. */
-    private fun runJob(title: String, doneWord: String, work: (Vault, Job) -> Unit) {
+    private fun runJob(title: String, doneWord: String, after: () -> Unit = {}, work: (Vault, Job) -> Unit) {
         val v = app.vault ?: return
         val job = Job(title)
+        app.running.add(job)
         val p = Ui.Progress(this, title) { job.cancelled = true }
         progress = p
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -637,8 +659,10 @@ class MainActivity : Activity() {
         app.main.post(tick)
         app.jobs.execute {
             try { work(v, job) } catch (t: Throwable) { error = t }
+            app.running.remove(job)
             app.main.post {
                 finished = true
+                after()
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 runCatching { p.dialog.dismiss() }
                 progress = null

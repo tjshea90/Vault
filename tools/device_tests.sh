@@ -27,6 +27,8 @@ for C in OnDeviceTest SafStoreTest TapToOpenTest FileStoreTest; do
   elif ! echo "$out" | grep -q "^OK ("; then
     echo "::error::$C failed"
     adb logcat -d -t 400 | grep -iE "AndroidRuntime|TestRunner" | tail -80
+    echo "--- app log ---"
+    adb logcat -d -t 3000 | grep -iE " Vault|vault|appfuse|FuseAppLoop|BitmapFactory|PdfRenderer|System.err" | grep -viE "TestRunner" | tail -150
     fail=1
   fi
 done

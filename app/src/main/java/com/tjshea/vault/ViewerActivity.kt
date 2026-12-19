@@ -193,7 +193,7 @@ class ViewerActivity : Activity() {
         val dm = resources.displayMetrics
         val target = max(dm.widthPixels, dm.heightPixels) * 3 / 2
         work.execute {
-            val bmp = runCatching { decode(uri(p), target) }.getOrNull()
+            val bmp = runCatching { decode(uri(p), target) }.onFailure { android.util.Log.w("Vault", "picture failed", it) }.getOrNull()
             ui.post {
                 if (isDestroyed || path != p) { bmp?.recycle(); return@post }
                 spinner.visibility = View.GONE
@@ -274,7 +274,7 @@ class ViewerActivity : Activity() {
             val r = runCatching {
                 val fd = contentResolver.openFileDescriptor(uri(p), "r") ?: error("no file")
                 fd to PdfRenderer(fd)
-            }.getOrNull()
+            }.onFailure { android.util.Log.w("Vault", "pdf failed", it) }.getOrNull()
             ui.post {
                 if (isDestroyed || path != p) { r?.let { (fd, pr) -> work.execute { pr.close(); fd.close() } }; return@post }
                 spinner.visibility = View.GONE

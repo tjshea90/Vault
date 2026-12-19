@@ -51,6 +51,11 @@ class Settings(private val ctx: Context) {
         get() = p.getBoolean("askedAccess", false)
         set(v) { p.edit().putBoolean("askedAccess", v).apply() }
 
+    /** True once Tj said yes to hiding what is put in the vault folder (asked the first time it is found). */
+    var inboxOk: Boolean
+        get() = p.getBoolean("inboxOk", false)
+        set(v) { p.edit().putBoolean("inboxOk", v).apply() }
+
     var lockDelayMs: Long
         get() = p.getLong("lockDelay", 0L)
         set(v) { p.edit().putLong("lockDelay", v).apply() }

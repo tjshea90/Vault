@@ -206,13 +206,17 @@ class Transfers(
 
     private fun canon(f: File): String = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
 
-    /** True for the vault's own folder, anything in it, and any folder that holds it. */
+    /** True for the vault's own folder (or any folder holding a vault key file) and anything in it. */
     private fun insideVault(f: File): Boolean {
+        if (f.isDirectory && Stores.holdsVault(f)) return true
         val vd = vaultDir ?: return false
         val a = canon(f)
         val b = canon(vd)
         return a == b || a.startsWith("$b/")
     }
+
+    /** Old paths of files moved in by renaming: the gallery's index is told they are gone. */
+    val movedPaths = ArrayList<String>()
 
     private fun holdsVault(d: File): Boolean {
         val vd = vaultDir ?: return false
@@ -225,9 +229,11 @@ class Transfers(
      */
     private fun moveInPath(f: File, destDir: String, name: String, job: Job): Boolean {
         val len = f.length()
-        val e = v.adopt(destDir, name, f.lastModified(), len) { tmp -> v.store.moveInFile(f.path, tmp) } ?: return false
+        val path = f.path
+        v.adopt(destDir, name, f.lastModified(), len) { tmp -> v.store.moveInFile(path, tmp) } ?: return false
         job.add(minOf(len, Int.MAX_VALUE.toLong()).toInt())
-        return e.path.isNotEmpty()
+        synchronized(movedPaths) { movedPaths.add(path) }
+        return true
     }
 
     /**
@@ -268,11 +274,18 @@ class Transfers(
             val dir = if (parentRel.isEmpty()) destDir else made[parentRel] ?: continue
             job.current = p.f.name
             try {
+                // A file written to in the last half minute may still be downloading or being copied: left for later.
+                if (System.currentTimeMillis() - p.f.lastModified() in 0 until 30_000) {
+                    job.failed.add("${p.f.name}: it is still being written; add it again in a minute")
+                    job.doneItems++
+                    continue
+                }
                 val moved = move && moveInPath(p.f, dir, p.f.name, job)
                 if (!moved) {
                     val size = p.f.length()
                     FileInputStream(p.f).use { v.importStream(dir, p.f.name, it, size, p.f.lastModified(), { n -> job.add(n) }, { job.cancelled }) }
                     if (move && !p.f.delete()) synchronized(job.kept) { job.kept.add(p.f.name) }
+                    if (move) synchronized(movedPaths) { movedPaths.add(p.f.path) }
                 }
             } catch (e: CancelledException) {
                 job.cancelled = true

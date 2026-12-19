@@ -135,7 +135,8 @@ class SetupActivity : Activity() {
         val store = SafBlobStore(contentResolver, uri)
         app.io.execute {
             val hasVault = runCatching { store.readKeyFile() != null }.getOrDefault(false)
-            val others = runCatching { store.list().size }.getOrDefault(-1)
+            // Anything in the folder counts (its own files and folders too), so a vault never takes over what is there.
+            val others = runCatching { store.list().size + store.inbox().size }.getOrDefault(-1)
             app.main.post {
                 when {
                     req == REQ_NEW && hasVault -> Ui.dialog(this).setTitle("This folder already holds a vault")

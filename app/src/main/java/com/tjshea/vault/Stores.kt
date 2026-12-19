@@ -102,5 +102,18 @@ object Stores {
         return null
     }
 
-    private fun same(f: File, name: String, size: Long): Boolean = f.isFile && f.name == name && (size < 0 || f.length() == size)
+    /** Only a file with the very name and size another app reported (an unknown size is never trusted). */
+    private fun same(f: File, name: String, size: Long): Boolean = size >= 0 && f.isFile && f.name == name && f.length() == size
+
+    /** True when [dir] holds a vault (its key file): never taken into a vault, whichever folder it is. */
+    fun holdsVault(dir: File): Boolean = runCatching {
+        val k = File(dir, KeyFile.NAME)
+        k.isFile && k.length() in 8..4096 && k.inputStream().use { i -> ByteArray(8).also { i.read(it) } }.contentEquals("TJVKEY01".toByteArray())
+    }.getOrDefault(false)
+
+    /** Tells the gallery's index that [paths] are gone (they were moved into the vault), so no thumbnail stays. */
+    fun forget(c: Context, paths: List<String>) {
+        if (paths.isEmpty()) return
+        runCatching { android.media.MediaScannerConnection.scanFile(c.applicationContext, paths.toTypedArray(), null, null) }
+    }
 }

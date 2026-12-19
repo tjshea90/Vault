@@ -16,6 +16,7 @@ A file whose name was damaged comes back under "Recovered files" with its stored
 vault folder with a file manager and not hidden yet are plain already: they are copied under "Not yet hidden".
 """
 import hashlib
+import io
 import hmac
 import os
 import struct
@@ -79,14 +80,32 @@ def parse_footer(f, enc):
 
 
 def read_journal(path, enc):
+    """(path, modified, length, iv or None) of a move note, or None."""
     try:
         b = open(path, "rb").read()
         parts = AESGCM(enc).decrypt(b[:12], b[12:], None).decode("utf-8").split("\n")
-        if len(parts) >= 4 and parts[0] == "j1":
-            return parts[1], int(parts[2]), int(parts[3])
+        if len(parts) >= 4 and parts[0] in ("j1", "j2"):
+            iv = bytes.fromhex(parts[4]) if parts[0] == "j2" and len(parts) > 4 and len(parts[4]) == 32 else None
+            return parts[1], int(parts[2]), int(parts[3]), iv
     except Exception:
         pass
     return None
+
+
+def is_cut_backup(p, length, end, enc, iv):
+    """True when the bytes of p from length to end are the start of the backup a move of length bytes writes."""
+    h, t = head_len(length), tail_len(length)
+    if end - length > h + t + FOOTER:
+        return False
+    pad = light_pad(enc, iv)
+    with open(p, "rb") as f:
+        hb = f.read(h)
+        f.seek(length - t)
+        tb = f.read(t)
+        f.seek(length)
+        got = f.read(min(end - length, h + t))
+    want = unscramble_part(hb, 0, pad) + unscramble_part(tb, length - t, pad)
+    return got == want[:len(got)]
 
 
 def light_pad(enc, iv):
@@ -238,6 +257,8 @@ def main():
                 continue
             if n.startswith(".m-"):
                 moving.append(p)
+            elif n.startswith(".t-") and is_stored_name(n[3:]):
+                paths.append(p)  # a checked copy cut off before its rename: read if it is complete
             elif n.startswith(".") or (root and not is_stored_name(n)):
                 continue
             else:
@@ -255,24 +276,31 @@ def main():
             sys.exit("That recovery code does not open this vault")
     else:
         enc = None
+        tried = 0
         for p in paths + moving:
+            if tried >= 20:
+                break
             ft = tail_of(p)
             pk = peek_footer(ft)
             if pk is not None:
+                tried += 1
                 enc, _ = derive(code, pk[1], ITERATIONS)
                 if parse_footer(ft, enc) is None:
-                    sys.exit("That recovery code does not open this vault")
+                    enc = None
+                    continue
                 salt = pk[1]
                 break
             h = head_of(p)
             if len(h) == HEADER and h[:8] == b"TJVBLOB1":
+                tried += 1
                 enc, _ = derive(code, h[12:28], ITERATIONS)
                 if parse_header(h, enc) is None:
-                    sys.exit("That recovery code does not open this vault")
+                    enc = None
+                    continue
                 salt = h[12:28]
                 break
         if enc is None:
-            sys.exit("No vault files found in " + src)
+            sys.exit("No vault files found in %s, or that recovery code does not open them" % src)
 
     os.makedirs(out, exist_ok=True)
     # Each item: (stored file, format 3/2/1/0 for plain, path, modified, how to write it)
@@ -305,11 +333,11 @@ def main():
     for p in moving:
         mid = os.path.basename(p)[3:]
         note = None
-        for d in (data, src):
-            j = os.path.join(d, ".j-" + mid)
-            if os.path.isfile(j):
-                note = read_journal(j, enc)
-                break
+        for prefix in (".k-", ".j-"):  # the corrected note first
+            for d in (data, src):
+                j = os.path.join(d, prefix + mid)
+                if note is None and os.path.isfile(j):
+                    note = read_journal(j, enc)
         ft = tail_of(p)
         pk = peek_footer(ft)
         size = os.path.getsize(p)
@@ -318,28 +346,36 @@ def main():
             path, modified = (parsed[1], parsed[2]) if parsed else (note[0], note[1]) if note else ("Recovered files/" + mid, 0)
             items.append((p, 3, path, modified, (pk[0], pk[2], pk[3], pk[4]), pk[3]))
         else:
-            # Nothing of it was changed yet: its first bytes are the plain file.
-            path, modified, length = note if note else ("Recovered files/" + mid, 0, size)
+            # Nothing of it was changed yet: its first bytes are the plain file. Bytes after the noted length are
+            # dropped only when they are the start of the backup the move was writing; otherwise they are the file's.
+            path, modified, length, iv = note if note else ("Recovered files/" + mid, 0, size, None)
+            if size > length and not (iv is not None and is_cut_backup(p, length, size, enc, iv)):
+                length = size
             items.append((p, 0, path, modified, None, min(length, size)))
-    # A copy cut off while an older file was being re-stored can leave the same file twice: keep the newest format.
-    best = {}
-    for it in items:
-        key = (it[2], it[5], it[3])
-        if key not in best or it[1] > best[key][1]:
-            best[key] = it
+    # A copy cut off while an older file was being re-stored can leave the same file twice. Such a twin (same name,
+    # size and date, the same content) is restored once; files that only share a name are all restored.
+    items.sort(key=lambda it: -it[1])
+    done = {}
     restored = 0
-    for it in items:
-        p, fmt, path, modified, how, length = it
-        if best[(path, length, modified)] is not it:
-            continue
+    for p, fmt, path, modified, how, length in items:
+        buf = io.BytesIO() if length <= (64 << 20) else None
         target = free_target(out, path)
         with open(target, "wb") as o:
+            w = o if buf is None else buf
             if fmt == 3:
-                write_v3(p, enc, how, o)
+                write_v3(p, enc, how, w)
             elif fmt == 0:
-                copy_range(p, 0, length, o)
+                copy_range(p, 0, length, w)
             else:
-                write_old(p, enc, how[0], how[1], o)
+                write_old(p, enc, how[0], how[1], w)
+            if buf is not None:
+                o.write(buf.getvalue())
+        key = (path, length, modified)
+        digest = hashlib.sha256(open(target, "rb").read()).digest() if buf is None else hashlib.sha256(buf.getvalue()).digest()
+        if key in done and done[key] == digest:
+            os.remove(target)
+            continue
+        done.setdefault(key, digest)
         if modified > 0:
             os.utime(target, (modified / 1000, modified / 1000))
         restored += 1

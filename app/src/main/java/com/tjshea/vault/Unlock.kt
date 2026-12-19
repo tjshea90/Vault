@@ -23,6 +23,8 @@ object Unlock {
                 } else {
                     s.recordSuccess()
                     val tree = s.treeUri ?: throw NoVaultException()
+                    // A move or copy started before the vault locked finishes its current file first.
+                    app.waitForJobs(60_000)
                     if (!SafBlobStore(app.contentResolver, tree).reachable()) {
                         "The vault folder cannot be reached. It may have been moved, renamed or deleted, or the SD card is out. " +
                             "Use Forgot PIN to choose the folder again with your recovery code."

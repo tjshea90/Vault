@@ -165,9 +165,19 @@ class VaultApp : Application() {
         return vault === nv
     }
 
+    /** Long jobs under way (moves, copies): asked to stop when the vault locks, so the next open never races them. */
+    val running: MutableSet<Job> = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
+
+    /** Waits (off the main thread) until the jobs of a vault that was locked have stopped, at most [maxMs]. */
+    fun waitForJobs(maxMs: Long) {
+        val end = System.currentTimeMillis() + maxMs
+        while ((jobs.activeCount > 0 || jobs.queue.isNotEmpty()) && System.currentTimeMillis() < end) Thread.sleep(100)
+    }
+
     fun lock() {
         val v = vault ?: return
         vault = null
+        for (j in running) j.cancelled = true
         main.removeCallbacks(lockRunnable)
         main.removeCallbacks(saveRunnable)
         io.execute { saveCache(v) }
