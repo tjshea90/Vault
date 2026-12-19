@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Typeface
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
@@ -112,7 +113,7 @@ class SetupActivity : Activity() {
     private fun createStart() {
         page(
             title("Choose a folder"),
-            body("Pick an empty folder for the vault. A dull name hides it best, for example \"cache_data\" inside Android or Download.\n\nIn the picker, open the menu and choose New folder to make one, open it, then tap Use this folder and Allow."),
+            body("Pick an empty folder for the vault. A dull name hides it best, for example \"cache_data\" inside Download. Not inside Android/data: Android deletes that with the app it belongs to.\n\nIn the picker, open the menu and choose New folder to make one, open it, then tap Use this folder and Allow."),
             primary("Choose a folder") { pick(REQ_NEW) },
             flat("Back") { welcome() },
         )
@@ -120,7 +121,7 @@ class SetupActivity : Activity() {
 
     private fun pick(req: Int) {
         app.externalLaunch = true
-        try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), req) } catch (e: ActivityNotFoundException) { toast("The folder picker is not available") }
+        try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(MainActivity.EXCLUDE_SELF, true), req) } catch (e: ActivityNotFoundException) { toast("The folder picker is not available") }
     }
 
     @Deprecated("Framework activity result")
@@ -128,6 +129,29 @@ class SetupActivity : Activity() {
         super.onActivityResult(req, res, data)
         val uri = data?.data
         if (res != RESULT_OK || uri == null) return
+        if (req == REQ_NEW && Stores.appOwned(uri)) {
+            Ui.message(this, "Pick another folder", "Android deletes folders inside Android/data, obb and media together with the app they belong to, so a vault there could vanish. Pick or make a folder somewhere else, for example in Download.")
+            return
+        }
+        val inner = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()?.substringAfterLast('/')?.substringAfterLast(':')
+        if (inner == com.tjshea.vault.core.BlobStore.DATA_DIR) {
+            Ui.message(this, "Pick the folder above", "That is the hidden folder inside a vault. Go up one level and pick the vault's own folder (the one you chose when you made it).")
+            return
+        }
+        val current = app.settings.treeUri
+        if (current != null && current != uri && app.settings.hasPin) {
+            // A vault is already set up here: going on replaces it in this app (its files stay, but only its recovery
+            // code opens it again). Asked, never done quietly.
+            Ui.dialog(this).setTitle("Switch to this folder?")
+                .setMessage("Vault is set up with the folder \"${Stores.describe(current, "the current one")}\". If you go on, this app uses the new folder instead. The files in the old folder stay where they are, but you will need that vault's recovery code to open it again.")
+                .setPositiveButton("Switch") { _, _ -> picked(req, uri) }
+                .setNegativeButton("Cancel", null).show()
+            return
+        }
+        picked(req, uri)
+    }
+
+    private fun picked(req: Int, uri: Uri) {
         runCatching {
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         }.onFailure { toast("Vault was not allowed to use that folder"); return }

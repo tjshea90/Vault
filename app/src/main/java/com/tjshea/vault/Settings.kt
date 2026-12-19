@@ -52,9 +52,19 @@ class Settings(private val ctx: Context) {
         set(v) { p.edit().putBoolean("askedAccess", v).apply() }
 
     /** True once Tj said yes to hiding what is put in the vault folder (asked the first time it is found). */
+    /**
+     * Tj said yes to hiding what is put in the vault folder, for THIS folder (the yes is tied to the folder it was
+     * given for: a vault moved or restored elsewhere asks again). 1.1.0 kept a plain yes; it counts for the folder of
+     * that time.
+     */
     var inboxOk: Boolean
-        get() = p.getBoolean("inboxOk", false)
-        set(v) { p.edit().putBoolean("inboxOk", v).apply() }
+        get() {
+            val t = treeUri?.toString() ?: return false
+            val f = p.getString("inboxFolder", null)
+            if (f == null && p.getBoolean("inboxOk", false)) { p.edit().putString("inboxFolder", t).remove("inboxOk").apply(); return true }
+            return f == t
+        }
+        set(v) { p.edit().putString("inboxFolder", if (v) treeUri?.toString() else null).remove("inboxOk").apply() }
 
     var lockDelayMs: Long
         get() = p.getLong("lockDelay", 0L)
@@ -98,7 +108,11 @@ class Settings(private val ctx: Context) {
     }
 
     /** Wrong tries: after 5 in a row, a wait that doubles (30 s, 60 s ... up to 15 minutes). */
-    fun lockoutLeftMs(): Long = maxOf(0L, p.getLong("lockUntil", 0) - System.currentTimeMillis())
+    fun lockoutLeftMs(): Long {
+        // Never more than the longest wait: a clock set back (a dead battery, a wrong date) must not lock Vault for days.
+        val left = p.getLong("lockUntil", 0) - System.currentTimeMillis()
+        return if (left > 15 * 60_000L) 15 * 60_000L else maxOf(0L, left)
+    }
 
     fun recordFailure(): Long {
         val fails = p.getInt("fails", 0) + 1

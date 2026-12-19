@@ -37,6 +37,49 @@ object Stores {
         return if (rel.isEmpty()) root else File(root, rel)
     }
 
+    /** Folders at a storage root that other apps fill by themselves (photos, downloads, ...). */
+    private val SHARED = setOf(
+        "android", "dcim", "download", "downloads", "pictures", "movies", "music", "documents", "alarms", "notifications",
+        "podcasts", "ringtones", "audiobooks", "recordings", "screenshots",
+    )
+
+    /** The path inside its storage of a picked folder ("Download/cache_data"; "" for the storage itself), or null. */
+    fun relOf(tree: Uri?): String? {
+        if (tree == null || tree.authority != EXTERNAL) return null
+        val id = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull() ?: return null
+        return id.substringAfter(':', "").trim('/')
+    }
+
+    /**
+     * True when [tree] is a folder Android deletes with an app (Android/data, obb or media, Vault's own included):
+     * a vault there would be lost on uninstall or "Clear storage".
+     */
+    fun appOwned(tree: Uri?): Boolean {
+        val r = relOf(tree)?.lowercase() ?: return false
+        return listOf("android/data", "android/obb", "android/media").any { r == it || r.startsWith("$it/") }
+    }
+
+    /**
+     * True when the vault folder is one where other apps put their own files (a storage root, Android, DCIM,
+     * Download...): anything there is not something Tj moved in to hide, so it is never taken in as the inbox.
+     */
+    fun sharedFolder(tree: Uri?): Boolean {
+        val r = relOf(tree) ?: return false
+        if (r.isEmpty()) return true
+        val top = r.substringBefore('/').lowercase()
+        return ('/' !in r && top in SHARED) || top == "android" && appOwned(tree)
+    }
+
+    /** Where the vault folder is, the way a file manager shows it ("Internal storage/Download/cache_data"). */
+    fun describe(tree: Uri?, fallback: String): String {
+        if (tree == null || tree.authority != EXTERNAL) return fallback
+        val id = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull() ?: return fallback
+        val vol = id.substringBefore(':', "")
+        val rel = id.substringAfter(':', "").trim('/')
+        val root = if (vol == "primary") "Internal storage" else "SD card"
+        return if (rel.isEmpty()) root else "$root/$rel"
+    }
+
     /** The plain path of a folder picked with the folder picker, or null. */
     fun pathOf(tree: Uri): File? {
         if (tree.authority != EXTERNAL) return null

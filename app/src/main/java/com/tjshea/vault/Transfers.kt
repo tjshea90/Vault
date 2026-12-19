@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.OpenableColumns
+import com.tjshea.vault.core.KeyFile
 import com.tjshea.vault.core.CancelledException
 import com.tjshea.vault.core.Entry
 import com.tjshea.vault.core.NoSpaceException
@@ -36,6 +37,9 @@ class Job(val title: String) {
  * after that, so nothing is lost if the tablet dies half-way. Volume roots are never removed, and the vault's
  * own folder is never taken into the vault.
  */
+/** Files changed this recently may still be being written by another app: they are not moved in yet. */
+private const val BUSY_MS = 30_000L
+
 class Transfers(
     private val cr: ContentResolver, private val v: Vault, private val vaultTree: Uri?,
     /** True when Vault may use the tablet's storage with plain paths (then files are moved in by renaming them). */
@@ -47,6 +51,8 @@ class Transfers(
     private val vaultAuthority: String? = vaultTree?.authority
 
     private fun insideVaultFolder(authority: String?, docId: String?): Boolean {
+        // Vault's own storage place (VaultProvider) is the vault itself: never a source or a destination.
+        if (authority == VaultProvider.AUTHORITY) return true
         if (docId == null || vaultDocId == null || authority != vaultAuthority) return false
         return docId == vaultDocId || docId.startsWith("$vaultDocId/")
     }
@@ -103,7 +109,11 @@ class Transfers(
             // A file File Manager+ (or the storage itself) points to by its path: moved in at once, nothing copied.
             if (move && fileAccess) {
                 val f = Stores.pathOfUri(cr, s.uri, s.name, s.size)
-                if (f != null && !insideVault(f) && moveInPath(f, destDir, s.name, job)) return
+                if (f != null && !insideVault(f)) {
+                    // Still being written by another app (a download, a copy): taking it now would cut it off.
+                    if (recentlyWritten(f)) { job.failed.add("${s.name}: it is still being written; add it again in a minute"); return }
+                    if (moveInPath(f, destDir, s.name, job)) return
+                }
             }
             val input = cr.openInputStream(s.uri) ?: throw IOException("cannot be read")
             input.use { v.importStream(destDir, s.name, it, s.size, s.modified, { n -> job.add(n) }, { job.cancelled }) }
@@ -129,6 +139,9 @@ class Transfers(
     private fun stillThere(uri: Uri): Boolean = runCatching {
         cr.query(uri, arrayOf(Document.COLUMN_DOCUMENT_ID), null, null, null)?.use { it.moveToFirst() } ?: false
     }.getOrDefault(false)
+
+    /** Changed in the last half minute: another app may still be writing it. (A date far in the future is a bad clock.) */
+    private fun recentlyWritten(f: File): Boolean = (System.currentTimeMillis() - f.lastModified()) in -5_000L until BUSY_MS
 
     /** A whole folder picked with the folder picker: its tree is rebuilt inside [destDir]. */
     fun importTree(tree: Uri, destDir: String, move: Boolean, job: Job) {
@@ -179,6 +192,12 @@ class Transfers(
                 val childRel = if (rel.isEmpty()) name else "$rel/$name"
                 found.add(Src(DocumentsContract.buildDocumentUriUsingTree(tree, id), name, size, mod, isDir, id, childRel))
             }
+        }
+        // A folder holding a vault's key file is a vault (an older one, or this one reached another way): never taken in.
+        if (found.any { !it.isDir && it.name == KeyFile.NAME }) {
+            if (rel.isEmpty()) throw IOException("That folder holds a vault; it was left as it is")
+            job.failed.add("$rel: it holds a vault, so it was left as it is")
+            return
         }
         for (s in found) {
             // Paths are kept relative to the picked folder ("Sub/file.mp4"), the picked folder itself being "".
@@ -275,7 +294,7 @@ class Transfers(
             job.current = p.f.name
             try {
                 // A file written to in the last half minute may still be downloading or being copied: left for later.
-                if (System.currentTimeMillis() - p.f.lastModified() in 0 until 30_000) {
+                if (recentlyWritten(p.f)) {
                     job.failed.add("${p.f.name}: it is still being written; add it again in a minute")
                     job.doneItems++
                     continue
@@ -366,8 +385,16 @@ class Transfers(
     }
 
     private fun writeAndCheck(e: Entry, to: Uri, job: Job) {
-        val crc = (cr.openOutputStream(to, "w") ?: throw IOException("cannot be written")).use { out ->
-            v.exportTo(e, out, { n -> job.add(n) }, { job.cancelled })
+        val pfd = cr.openFileDescriptor(to, "w") ?: throw IOException("cannot be written")
+        val crc = pfd.use { fd ->
+            val out = java.io.FileOutputStream(fd.fileDescriptor)
+            val c = v.exportTo(e, out, { n -> job.add(n) }, { job.cancelled })
+            out.flush()
+            // On the disk before the vault's copy can be removed: a power cut right after a move out must not empty it.
+            try { android.system.Os.fsync(fd.fileDescriptor) } catch (x: android.system.ErrnoException) {
+                if (x.errno != android.system.OsConstants.EINVAL && x.errno != android.system.OsConstants.EROFS) throw IOException("could not be saved to the disk", x)
+            }
+            c
         }
         val back = CRC32()
         var len = 0L

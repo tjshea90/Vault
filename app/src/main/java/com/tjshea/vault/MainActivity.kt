@@ -43,6 +43,8 @@ class MainActivity : Activity() {
         private const val REQ_TREE_OUT = 13
         private const val REQ_PICK_IN = 14
         private const val REQ_ACCESS = 15
+        /** DocumentsContract.EXTRA_EXCLUDE_SELF (API 29): Vault's own storage place is never offered in its pickers. */
+        const val EXCLUDE_SELF = "android.provider.extra.EXCLUDE_SELF"
         /** Files put in the vault folder this recently may still be being copied there: they wait. */
         private const val INBOX_SETTLE_MS = 60_000L
     }
@@ -219,7 +221,10 @@ class MainActivity : Activity() {
         val v = app.vault ?: return
         if (!v.isDir(dir)) dir = parentOf(dir).let { p -> if (v.isDir(p)) p else "" }
         val q = query
+        val before = items.map { it.path }
         items = if (!q.isNullOrBlank()) Files.sorted(v.search(q), settings.sort) else Files.sorted(v.children(dir), settings.sort)
+        // The selection is kept by position: when the list itself changed, it would point at other files. Drop it.
+        if (mode != null && items.map { it.path } != before) mode?.finish()
         adapter.notifyDataSetChanged()
         val name = if (!q.isNullOrBlank()) "Search" else if (dir.isEmpty()) getString(R.string.app_name) else dir.substringAfterLast('/')
         actionBar?.title = name
@@ -227,6 +232,7 @@ class MainActivity : Activity() {
         empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
         emptyText.text = when {
             !q.isNullOrBlank() -> "Nothing matches \"$q\""
+            dir.isEmpty() && Stores.sharedFolder(settings.treeUri) -> "Your vault is empty\n\nAdd files and whole folders here."
             dir.isEmpty() -> "Your vault is empty\n\nAdd files and whole folders here, or move them with File Manager+ into the folder \"${v.store.label}\": Vault hides them when you open it."
             else -> "This folder is empty"
         }
@@ -452,13 +458,13 @@ class MainActivity : Activity() {
     }
 
     private fun pickFiles() {
-        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(EXCLUDE_SELF, true)
             .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         startPicker(i, REQ_FILES)
     }
 
     private fun pickTree(req: Int) {
-        startPicker(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), req)
+        startPicker(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(EXCLUDE_SELF, true), req)
     }
 
     private fun startPicker(i: Intent, req: Int) {
@@ -570,6 +576,8 @@ class MainActivity : Activity() {
     private fun checkInbox(again: Int = 0) {
         val v = app.vault ?: return
         if (inboxBusy || progress != null) return
+        // A storage root, DCIM, Download...: what other apps put there is not Tj's to hide. Never swept.
+        if (Stores.sharedFolder(settings.treeUri)) return
         inboxBusy = true
         app.io.execute {
             val items = runCatching { v.store.inbox() }.getOrDefault(emptyList())
@@ -765,7 +773,9 @@ class MainActivity : Activity() {
     private fun deleteAsk(sel: List<Entry>) {
         val what = if (sel.size == 1) "\"${sel[0].name}\"" else "${sel.size} items"
         val folders = sel.any { it.isDir }
-        Ui.confirm(this, "Delete $what?", "This removes ${if (folders) "them and everything inside" else if (sel.size == 1) "it" else "them"} for good. There is no bin.", "Delete", danger = true) {
+        val names = if (sel.size == 1) "" else sel.take(8).joinToString("\n") { "• " + it.name + if (it.isDir) "/" else "" } +
+            (if (sel.size > 8) "\n…and ${sel.size - 8} more" else "") + "\n\n"
+        Ui.confirm(this, "Delete $what?", "${names}This removes ${if (folders) "them and everything inside" else if (sel.size == 1) "it" else "them"} for good. There is no bin.", "Delete", danger = true) {
             val v = app.vault ?: return@confirm
             app.io.execute {
                 val r = runCatching { v.delete(sel.map { it.path }) }
@@ -831,13 +841,13 @@ class MainActivity : Activity() {
                     val speed = runCatching { Vault.scrambleSpeed() }.getOrDefault(0.0)
                     val left = v.olderFormat()
                     val skipped = v.upgradeSkipped()
-                    val text = "Folder: ${v.store.label}\nFiles: ${v.descendants("").count { !it.isDir }}\nSize: ${Files.size(v.totalBytes())}" +
+                    val text = "Folder: ${Stores.describe(settings.treeUri, v.store.label)}\nFiles: ${v.descendants("").count { !it.isDir }}\nSize: ${Files.size(v.totalBytes())}" +
                         (if (free >= 0) "\nFree space: ${Files.size(free)}" else "") +
                         "\nStorage access: " + (if (v.store is com.tjshea.vault.core.FileBlobStore) "direct (fastest)" else "through the file picker") +
                         (if (speed > 0) "\nUnscrambling speed on this device: ${"%.0f".format(speed)} MB a second" else "") +
                         (if (left.isNotEmpty()) "\n\n${left.size} files saved by an older version are being re-stored in the new, lighter format in the background, one at a time, so they open as fast as new ones. They open normally meanwhile." else "") +
                         (if (skipped > 0) "\n${skipped} of them must wait for more free space (each needs room for a second copy while it is redone)." else "") +
-                        "\n\nTo add a lot at once with File Manager+: move files or whole folders into the folder \"${v.store.label}\". Vault hides them the next time you open it." +
+                        (if (Stores.sharedFolder(settings.treeUri)) "\n\nThis vault sits in a folder other apps also use, so Vault never hides what is put there by itself. To add a lot at once, use Add files and folders." else "\n\nTo add a lot at once with File Manager+: move files or whole folders into the folder \"${v.store.label}\". Vault hides them the next time you open it.") +
                         "\n\nEverything is kept with random names in a hidden folder inside that folder; names are sealed, and the start and end of every file are scrambled so nothing can be opened or previewed. If this app is removed or breaks, reinstall it, choose \"I have a recovery code\", pick the same folder and type the code. The folder can also be read on a computer with the recovery tool (see the README)."
                     app.main.post { if (!isFinishing) Ui.message(this, "About this vault", text) }
                 }

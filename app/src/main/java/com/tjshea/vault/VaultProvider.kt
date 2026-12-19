@@ -40,6 +40,8 @@ class VaultProvider : DocumentsProvider() {
         private const val PREFIX = "d:"
         /** Players and viewers reading right now; the app does not lock while they read. */
         val openReads = AtomicInteger()
+        /** Saves from other apps, one at a time, on their own thread. */
+        private val saves = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "vault-saves") }
 
         private val ROOT_COLS = arrayOf(
             Root.COLUMN_ROOT_ID, Root.COLUMN_FLAGS, Root.COLUMN_TITLE, Root.COLUMN_SUMMARY,
@@ -163,7 +165,10 @@ class VaultProvider : DocumentsProvider() {
         val e = entryOf(v, documentId) ?: throw FileNotFoundException("A folder")
         if (e.isDir) throw FileNotFoundException("A folder")
         val sm = context!!.getSystemService(StorageManager::class.java)
-        if (mode.contains('w') || mode.contains('a')) return openForWrite(v, e)
+        // Only a whole new copy ("w", "wt") is taken. "rw" and "a" would need the old bytes in place, and treating them as
+        // a full replace would cut the file down to whatever the other app happens to write.
+        if (mode == "w" || mode == "wt") return openForWrite(v, e)
+        if (mode != "r") throw FileNotFoundException("Vault takes only whole saves (mode $mode)")
         // Android serves the file through a small FUSE mount that it sometimes fails to bring back up ("mount point is
         // unavailable"): a few tries, each with a fresh reader, before giving up.
         var last: Throwable? = null
@@ -197,6 +202,8 @@ class VaultProvider : DocumentsProvider() {
                     if (n <= 0) break
                     done += n
                 }
+                // A stored file shorter than it should be is an error, never a quiet end: a copy made from it would be cut.
+                if (done < size && offset + done < r.size) throw java.io.IOException("short read")
                 return done
             } catch (t: Throwable) {
                 android.util.Log.w("Vault", "read failed at $offset+$size", t)
@@ -215,9 +222,10 @@ class VaultProvider : DocumentsProvider() {
     private fun openForWrite(v: Vault, e: Entry): ParcelFileDescriptor {
         val pipe = ParcelFileDescriptor.createReliablePipe()
         val readSide = pipe[0]
-        VaultApp.app.jobs.execute {
+        // Its own thread: never queued behind (or waiting on) a job of Vault's own.
+        saves.execute {
             try {
-                ParcelFileDescriptor.AutoCloseInputStream(readSide).use { input ->
+                SaveInput(readSide, e.size).use { input ->
                     v.overwrite(e.path, input, -1, System.currentTimeMillis())
                 }
             } catch (t: Throwable) {
@@ -225,6 +233,28 @@ class VaultProvider : DocumentsProvider() {
             }
         }
         return pipe[1]
+    }
+
+    /**
+     * What another app writes. At its end it checks that the writer closed cleanly (an app that crashed or gave up
+     * mid-save is an error, so the old copy stays), and an empty save never replaces a file that had content.
+     */
+    private class SaveInput(private val pfd: ParcelFileDescriptor, private val oldSize: Long) : java.io.InputStream() {
+        private val inner = ParcelFileDescriptor.AutoCloseInputStream(pfd)
+        private var total = 0L
+        private fun end(): Int {
+            pfd.checkError()
+            if (total == 0L && oldSize > 0) throw java.io.IOException("Nothing was written; the file was kept as it was")
+            return -1
+        }
+        override fun read(): Int { val b = inner.read(); if (b < 0) return end(); total++; return b }
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = inner.read(b, off, len)
+            if (n < 0) return end()
+            total += n
+            return n
+        }
+        override fun close() = inner.close()
     }
 
     override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String {
