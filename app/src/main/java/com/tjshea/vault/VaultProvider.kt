@@ -164,9 +164,23 @@ class VaultProvider : DocumentsProvider() {
         if (e.isDir) throw FileNotFoundException("A folder")
         val sm = context!!.getSystemService(StorageManager::class.java)
         if (mode.contains('w') || mode.contains('a')) return openForWrite(v, e)
-        val reader = v.reader(e)
-        openReads.incrementAndGet()
-        return sm.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, ReadCallback(v, reader), proxyHandler)
+        // Android serves the file through a small FUSE mount that it sometimes fails to bring back up ("mount point is
+        // unavailable"): a few tries, each with a fresh reader, before giving up.
+        var last: Throwable? = null
+        for (attempt in 0 until 4) {
+            if (attempt > 0) Thread.sleep(150L * attempt)
+            val reader = v.reader(e)
+            openReads.incrementAndGet()
+            try {
+                return sm.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, ReadCallback(v, reader), proxyHandler)
+            } catch (t: Throwable) {
+                last = t
+                openReads.decrementAndGet()
+                runCatching { reader.close() }
+                android.util.Log.w("Vault", "proxy open failed (try ${attempt + 1})", t)
+            }
+        }
+        throw FileNotFoundException("Could not open ${e.name}: ${last?.message}")
     }
 
     /** Serves an open file to another app; once the vault locks, it reads nothing more. */

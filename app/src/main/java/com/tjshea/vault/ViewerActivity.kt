@@ -193,7 +193,7 @@ class ViewerActivity : Activity() {
         val dm = resources.displayMetrics
         val target = max(dm.widthPixels, dm.heightPixels) * 3 / 2
         work.execute {
-            val bmp = runCatching { decode(uri(p), target) }.onFailure { android.util.Log.w("Vault", "picture failed", it) }.getOrNull()
+            val bmp = runCatching { decode(p, target) }.onFailure { android.util.Log.w("Vault", "picture failed", it) }.getOrNull()
             ui.post {
                 if (isDestroyed || path != p) { bmp?.recycle(); return@post }
                 spinner.visibility = View.GONE
@@ -202,24 +202,30 @@ class ViewerActivity : Activity() {
         }
     }
 
-    private fun decode(u: Uri, target: Int): Bitmap? {
-        val cr = contentResolver
+    /**
+     * The picture at [p], read straight from the vault (no trip through the storage provider: faster, and it does
+     * not depend on Android's file bridge), scaled to about [target] pixels and turned upright.
+     */
+    private fun decode(p: String, target: Int): Bitmap? {
+        val v = app.vault ?: return null
+        val e = v.entry(p) ?: return null
+        fun stream() = v.reader(e).inputStream().buffered(64 * 1024)
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        cr.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, o) }
+        stream().use { BitmapFactory.decodeStream(it, null, o) }
         if (o.outWidth <= 0 || o.outHeight <= 0) return null
         var sample = 1
         while (max(o.outWidth, o.outHeight) / (sample * 2) >= target) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        val bmp = cr.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
+        val bmp = stream().use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
         val rot = runCatching {
-            cr.openInputStream(u)?.use {
+            stream().use {
                 when (ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
                     ExifInterface.ORIENTATION_ROTATE_90 -> 90f
                     ExifInterface.ORIENTATION_ROTATE_180 -> 180f
                     ExifInterface.ORIENTATION_ROTATE_270 -> 270f
                     else -> 0f
                 }
-            } ?: 0f
+            }
         }.getOrDefault(0f)
         if (rot == 0f) return bmp
         val r = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(rot) }, true)
@@ -341,7 +347,7 @@ class ViewerActivity : Activity() {
         content.addView(sv, FrameLayout.LayoutParams(-1, -1))
         work.execute {
             val r = runCatching {
-                contentResolver.openInputStream(uri(p))?.use { input ->
+                app.vault?.let { v -> v.entry(p)?.let { e -> v.reader(e).inputStream() } }?.use { input ->
                     val buf = CharArray(TEXT_LIMIT)
                     val rd = InputStreamReader(input, Charsets.UTF_8)
                     var n = 0
