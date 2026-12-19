@@ -78,7 +78,13 @@ class FileBlobStore(val dir: File) : BlobStore {
     override fun rename(from: String, to: String): Boolean {
         val src = fileOf(from)
         val dst = File(src.parentFile, to)
-        return src.isFile && !dst.exists() && !File(data, to).exists() && src.renameTo(dst)
+        return (src.isFile && !dst.exists() && !File(data, to).exists() && src.renameTo(dst)).also { if (it) syncDir(dst.parentFile) }
+    }
+
+    /** Makes a rename in [d] reach the disk (before an original elsewhere is deleted). */
+    private fun syncDir(d: File?) {
+        if (d == null) return
+        runCatching { java.nio.channels.FileChannel.open(d.toPath(), java.nio.file.StandardOpenOption.READ).use { it.force(true) } }
     }
 
     override fun openRead(name: String): RandomFile = open(name, "r")
@@ -148,11 +154,12 @@ class FileBlobStore(val dir: File) : BlobStore {
         return File(dir, rel)
     }
 
-    override fun adoptInbox(rel: String, name: String): Boolean {
+    override fun adoptInbox(rel: String, name: String, length: Long, modified: Long): Boolean {
         data.mkdirs()
         val src = inboxFile(rel)
         val dst = File(data, name)
-        return src.isFile && !dst.exists() && src.renameTo(dst)
+        if (!src.isFile || src.length() != length || src.lastModified() != modified || dst.exists()) return false
+        return src.renameTo(dst).also { if (it) { syncDir(data); syncDir(src.parentFile) } }
     }
 
     override fun openInbox(rel: String): InputStream = FileInputStream(inboxFile(rel))
@@ -167,6 +174,6 @@ class FileBlobStore(val dir: File) : BlobStore {
         val dst = File(data, name)
         // Never the vault's own files.
         val inside = runCatching { src.canonicalPath.startsWith(dir.canonicalPath + File.separator) }.getOrDefault(true)
-        return !inside && src.isFile && !dst.exists() && src.renameTo(dst)
+        return (!inside && src.isFile && !dst.exists() && src.renameTo(dst)).also { if (it) { syncDir(data); syncDir(src.parentFile) } }
     }
 }

@@ -88,6 +88,9 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
 
     companion object {
         private const val BUF = 128 * 1024
+        private val OP_LOCK = Any()
+        /** Ids of moves under way in this app (whatever Vault object runs them): left alone by [finishPendingMoves]. */
+        private val inFlight = HashSet<String>()
         /** Megabytes a second this device unscrambles the scrambled parts of a file (format v3), measured on 8 MB. */
         fun scrambleSpeed(): Double {
             val buf = ByteArray(BUF)
@@ -208,8 +211,11 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
 
     /** Guards the index (short holds only). */
     private val lock = Any()
-    /** Taken by every change to stored files that others may also change: never while holding [lock]. */
-    private val opLock = Any()
+    /**
+     * Taken by every change to stored files that others may also change: never while holding [lock]. Shared by
+     * every Vault object, so a vault opened again while a move of the last one still runs cannot touch it.
+     */
+    private val opLock = OP_LOCK
     /** Files 1.0.3 stored twice by an upgrade cut off at its last step (see [upgradeOne]). */
     private val leftovers = ArrayList<Entry>()
     /** Files the upgrade could not re-store this time (no space, or a read error). */
@@ -309,7 +315,21 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         }
         val now = System.currentTimeMillis()
         for (t in runCatching { store.temps() }.getOrDefault(emptyList())) {
-            if (now - t.lastModified > TEMP_AGE_MS) runCatching { store.delete(t.name) }
+            if (now - t.lastModified <= TEMP_AGE_MS) continue
+            // A copy written and checked, but cut off before its last step (the rename): kept, never thrown away,
+            // unless the same file is already there (an upgrade or copy whose old copy is still listed).
+            val kept = runCatching { completeTemp(t) }.getOrNull()
+            val same = kept != null && fresh[kept.path]?.let { it.size == kept.size && it.modified == kept.modified && it.fmt == 3 } == true
+            if (kept == null || same) { runCatching { store.delete(t.name) }; continue }
+            if (!store.rename(t.name, kept.blob!!)) continue
+            val older = fresh[kept.path]
+            if (older != null && !older.isDir && older.fmt != 3 && older.size == kept.size && older.modified == kept.modified) {
+                fresh[kept.path] = kept; dupes.add(older); continue
+            }
+            var p = kept.path
+            var k = 2
+            while (fresh.containsKey(p)) p = numbered(kept.path, k++)
+            fresh[p] = Entry(kept.blob, false, p, kept.size, kept.modified, kept.blobLength, kept.blobModified, kept.iv, 3)
         }
         // A finished file whose footer still says "being scrambled" (only by a write cut off at its last byte).
         for (name in redo) runCatching { synchronized(opLock) { store.openReadWrite(name).use { f -> settle(f) } } }
@@ -324,6 +344,18 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
             val now2 = synchronized(lock) { byPath.values.firstOrNull { it.blob == r.blob } } ?: continue
             runCatching { synchronized(opLock) { put(repoint(now2, now2.path)) } }
         }
+    }
+
+    /** The entry a finished v3 copy left under its temporary name [t] would have, or null when it is not one. */
+    private fun completeTemp(t: BlobInfo): Entry? {
+        if (t.length < BlobFooter.SIZE) return null
+        val b = ByteArray(BlobFooter.SIZE)
+        store.openRead(t.name).use { f -> if (!readFully(f, t.length - BlobFooter.SIZE, b)) return null }
+        val ft = BlobFooter.parse(b, keys.enc)
+        if (!ft.salt.contentEquals(salt) || ft.state != 0 || t.length != ft.length + ft.backup + BlobFooter.SIZE) return null
+        val blob = t.name.removePrefix(BlobStore.TEMP_PREFIX)
+        if (!BlobStore.isStoredName(blob)) return null
+        return Entry(blob, false, ft.path, ft.length, ft.modified, t.length, -1, ft.iv, 3)
     }
 
     private fun parseCache(text: String, into: HashMap<String, Entry>) {
@@ -652,41 +684,73 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         val free = store.freeSpace()
         if (free >= 0 && free < BlobFooter.HEAD + BlobFooter.TAIL + BlobFooter.SIZE + SPACE_MARGIN) return null
         val path = reservePath(dir, name)
+        val id = newBlobName()
+        synchronized(inFlight) { inFlight.add(id) }
         try {
-            val id = newBlobName()
             val jName = BlobStore.JOURNAL_PREFIX + id
             val mName = BlobStore.MOVING_PREFIX + id
             val e = synchronized(opLock) {
-                var j = MoveJournal(path, modified, length)
+                val j = MoveJournal(path, modified, length, Rand.bytes(16))
                 writeJournal(jName, j)
                 val moved = runCatching { moveIn(mName) }.getOrDefault(false)
                 if (!moved) {
                     runCatching { store.delete(jName) }
                     return null
                 }
-                step(1)
-                val ft = store.openReadWrite(mName).use { f ->
-                    // The file changed size since it was listed: note the length it really has before touching it.
-                    if (f.length != length) { j = MoveJournal(path, modified, f.length); writeJournal(jName, j) }
-                    convert(f, j)
+                try {
+                    step(1)
+                    val ft = store.openReadWrite(mName).use { f ->
+                        // The file changed size since it was listed: note the length it really has before touching it.
+                        val jj = if (f.length != length) j.with(f.length).also { writeJournal(BlobStore.FIX_PREFIX + id, it) } else j
+                        convert(f, jj)
+                    }
+                    step(6)
+                    if (!store.rename(mName, id)) throw IOException("Could not finish moving $name in")
+                    dropJournals(id)
+                    Entry(id, false, path, ft.length, modified, ft.length + ft.backup + BlobFooter.SIZE, -1, ft.iv, 3)
+                } catch (c: Crash) {
+                    throw c
+                } catch (t: Throwable) {
+                    // The file is in the vault's folder already: finish it from where it stopped, right now.
+                    finishOne(mName, id) ?: throw IOException("$name is in the vault now, but could not be finished yet; it will be when Vault opens again")
                 }
-                step(6)
-                if (!store.rename(mName, id)) throw IOException("Could not finish moving $name in; it will be finished next time")
-                runCatching { store.delete(jName) }
-                Entry(id, false, path, ft.length, modified, ft.length + ft.backup + BlobFooter.SIZE, -1, ft.iv, 3)
             }
             put(e)
             changed()
             return e
         } finally {
+            synchronized(inFlight) { inFlight.remove(id) }
             release(path)
         }
     }
 
     private fun writeJournal(name: String, j: MoveJournal) {
-        runCatching { store.delete(name) }
         store.create(name).use { out -> out.write(j.bytes(keys.enc)); out.sync() }
     }
+
+    private fun dropJournals(id: String) {
+        runCatching { store.delete(BlobStore.FIX_PREFIX + id) }
+        runCatching { store.delete(BlobStore.JOURNAL_PREFIX + id) }
+    }
+
+    /** The note for move [id]: the corrected one when there is one (a torn one counts as none), else the first. */
+    private fun journalOf(id: String): MoveJournal? =
+        readJournal(BlobStore.FIX_PREFIX + id) ?: readJournal(BlobStore.JOURNAL_PREFIX + id)
+
+    /**
+     * Finishes the cut-off move [id] (its file is [mName]), gives it its stored name and returns its entry; null when
+     * it could not be finished now (it stays as it is, and is tried again at the next open).
+     */
+    private fun finishOne(mName: String, id: String): Entry? = runCatching {
+        val j = journalOf(id)
+        store.openReadWrite(mName).use { f -> recoverMove(f, id, j) }
+        if (!store.rename(mName, id)) return@runCatching null
+        dropJournals(id)
+        val b = ByteArray(BlobFooter.SIZE)
+        val len = store.openRead(id).use { f -> if (!readFully(f, f.length - BlobFooter.SIZE, b)) throw IOException("short"); f.length }
+        val ft = BlobFooter.parse(b, keys.enc)
+        Entry(id, false, ft.path, ft.length, ft.modified, len, -1, ft.iv, 3)
+    }.getOrNull()
 
     private fun readJournal(name: String): MoveJournal? = runCatching {
         store.openRead(name).use { f ->
@@ -710,7 +774,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         val h = BlobFooter.head(len).toInt()
         val t = BlobFooter.tail(len).toInt()
         val b = h + t
-        val iv = Rand.bytes(16)
+        val iv = j.iv ?: Rand.bytes(16)
         val sc = LightScrambler(LightScrambler.pad(keys.enc, iv), len)
         val hb = ByteArray(h)
         val tb = ByteArray(t)
@@ -788,20 +852,18 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
      * reached the disk, else from the start (its content was not touched yet). Its sealed note says where it goes.
      */
     private fun finishPendingMoves() = synchronized(opLock) {
+        val busy = synchronized(inFlight) { inFlight.toSet() }
         for (m in store.named(BlobStore.MOVING_PREFIX)) {
-            if (store.inRoot(m.name) && !store.relocate(m.name)) continue
             val id = m.name.removePrefix(BlobStore.MOVING_PREFIX)
-            val jName = BlobStore.JOURNAL_PREFIX + id
-            val j = readJournal(jName)
-            runCatching {
-                store.openReadWrite(m.name).use { f -> recoverMove(f, id, j) }
-                if (store.rename(m.name, id)) runCatching { store.delete(jName) }
-            }
+            if (id in busy) continue
+            if (store.inRoot(m.name) && !store.relocate(m.name)) continue
+            finishOne(m.name, id)
         }
         // Notes without a file: the move never happened, or it finished but the note was not removed.
         val moving = store.named(BlobStore.MOVING_PREFIX).map { it.name.removePrefix(BlobStore.MOVING_PREFIX) }.toSet()
-        for (j in store.named(BlobStore.JOURNAL_PREFIX)) {
-            if (j.name.removePrefix(BlobStore.JOURNAL_PREFIX) !in moving) runCatching { store.delete(j.name) }
+        for (prefix in listOf(BlobStore.JOURNAL_PREFIX, BlobStore.FIX_PREFIX)) for (j in store.named(prefix)) {
+            val id = j.name.removePrefix(prefix)
+            if (id !in moving && id !in busy) runCatching { store.delete(j.name) }
         }
     }
 
@@ -815,10 +877,38 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
                 return
             }
         }
-        // No footer: nothing was changed in the file yet (any bytes after its length are a cut-off backup).
+        // No footer reached the disk: nothing in the file was changed yet. Bytes after its noted length are cut off
+        // from the backup only when they are that backup's start (worked out from the file and the noted IV);
+        // otherwise they are the file's own (it grew before it was moved) and are kept.
         val note = j ?: MoveJournal(childPath(RECOVERED, id), System.currentTimeMillis(), len)
-        val real = if (len > note.length) { f.truncate(note.length); f.sync(); note } else MoveJournal(note.path, note.modified, len)
+        val real = when {
+            len > note.length && note.iv != null && isCutBackup(f, note.length, len, note.iv) -> { f.truncate(note.length); f.sync(); note }
+            else -> note.with(len)
+        }
         convert(f, real)
+    }
+
+    /** True when the bytes of [f] from [length] to [end] are the start of the backup a move of [length] bytes writes. */
+    private fun isCutBackup(f: RandomFile, length: Long, end: Long, iv: ByteArray): Boolean {
+        val h = BlobFooter.head(length).toInt()
+        val t = BlobFooter.tail(length).toInt()
+        val b = h + t
+        val extra = end - length
+        if (extra > b + BlobFooter.SIZE) return false
+        val want = ByteArray(b)
+        val hb = ByteArray(h)
+        val tb = ByteArray(t)
+        if (!readFully(f, 0, hb) || !readFully(f, length - t, tb)) return false
+        val sc = LightScrambler(LightScrambler.pad(keys.enc, iv), length)
+        sc.apply(0, hb, 0, h)
+        sc.apply(length - t, tb, 0, t)
+        hb.copyInto(want, 0)
+        tb.copyInto(want, h)
+        val n = minOf(extra, b.toLong()).toInt()
+        val got = ByteArray(n)
+        if (!readFully(f, length, got)) return false
+        for (i in 0 until n) if (got[i] != want[i]) return false
+        return true
     }
 
     /** What [takeInbox] did. */
@@ -844,7 +934,9 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         if (items.isEmpty()) return r
         val top = { rel: String -> rel.substringBefore('/') }
         // Judged by files only: a folder moved in keeps its files' times, a folder still being copied in does not.
-        val busyTops = items.filter { !it.isDir && it.lastModified > stableBefore }.map { top(it.rel) }.toSet()
+        // A time far in the future (a wrong clock) is not a file being written.
+        val now = System.currentTimeMillis()
+        val busyTops = items.filter { !it.isDir && it.lastModified > stableBefore && it.lastModified <= now + 5_000 }.map { top(it.rel) }.toSet()
         r.waiting = busyTops.size
         val take = items.filter { top(it.rel) !in busyTops }
         val made = HashMap<String, String>() // inbox folder -> folder in the vault
@@ -861,7 +953,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
             val dir = made[parentOf(f.rel)] ?: continue
             onFile(f.name)
             try {
-                val e = adopt(dir, f.name, f.lastModified, f.length) { tmp -> store.adoptInbox(f.rel, tmp) }
+                val e = adopt(dir, f.name, f.lastModified, f.length) { tmp -> store.adoptInbox(f.rel, tmp, f.length, f.lastModified) }
                 if (e == null) {
                     store.openInbox(f.rel).use { importStream(dir, f.name, it, f.length, f.lastModified, {}, cancelled) }
                     if (!store.deleteInbox(f.rel)) r.failed.add("${f.name}: it is in the vault now, but the original could not be removed")

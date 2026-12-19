@@ -160,18 +160,42 @@ class LightTest {
     }
 
     @Test fun adopt_cutOffWhileItsBackupWasWritten_isRedoneFromTheStart() {
-        val dir = tmp.newFolder("v")
-        val v = Vault.create(FileBlobStore(dir), code)
-        val n = H + 50_000
-        val src = source(n, 4)
-        v.crashAt = 1
-        try { v.adopt("", "a.bin", 5, n.toLong()) { v.store.moveInFile(src.path, it) } } catch (_: Vault.Crash) {}
-        // Half a backup reached the disk before the power went: bytes after the file, no footer.
-        val m = File(dir, BlobStore.DATA_DIR).listFiles()!!.single { it.name.startsWith(BlobStore.MOVING_PREFIX) }
-        m.appendBytes(Rand.bytes(300_000))
-        val r = Vault.openWithKeys(FileBlobStore(dir), v.keys)
-        assertArrayEquals(data(n, 4), r.content("a.bin"))
-        assertTrue(working(dir).isEmpty())
+        for (cut in listOf("part of the backup", "the backup and part of the footer")) {
+            val dir = tmp.newFolder("v-$cut")
+            val v = Vault.create(FileBlobStore(dir), code)
+            val n = H + 50_000
+            val src = source(n, 4)
+            v.crashAt = 2 // the backup is written, the footer is not
+            try { v.adopt("", "a.bin", 5, n.toLong()) { v.store.moveInFile(src.path, it) } } catch (_: Vault.Crash) {}
+            val m = File(dir, BlobStore.DATA_DIR).listFiles()!!.single { it.name.startsWith(BlobStore.MOVING_PREFIX) }
+            assertEquals(n.toLong() + H + 50_000, m.length())
+            java.io.RandomAccessFile(m, "rw").use { f ->
+                if (cut == "part of the backup") f.setLength(n + 123_457L) else { f.seek(f.length()); f.write(Rand.bytes(700)) }
+            }
+            val r = Vault.openWithKeys(FileBlobStore(dir), v.keys)
+            assertArrayEquals(cut, data(n, 4), r.content("a.bin"))
+            assertTrue(working(dir).isEmpty())
+        }
+    }
+
+    /** A file that grew between being listed and being moved: none of it is cut off, whenever the move stops. */
+    @Test fun aFileThatGrewBeforeItsMove_keepsAllOfIt() {
+        for (step in listOf(1, 2, 3, 0)) {
+            val dir = tmp.newFolder("g$step")
+            val v = Vault.create(FileBlobStore(dir), code)
+            val n = 8000
+            val src = source(n, 6)
+            v.crashAt = step
+            try {
+                val e = v.adopt("", "g.bin", 5, 5000) { v.store.moveInFile(src.path, it) } // listed when it had 5000 bytes
+                assertNotNull(e)
+                assertArrayEquals(data(n, 6), v.content("g.bin"))
+            } catch (_: Vault.Crash) {
+                val r = Vault.openWithKeys(FileBlobStore(dir), v.keys)
+                assertArrayEquals("crash at $step", data(n, 6), r.content("g.bin"))
+            }
+            assertTrue(working(dir).isEmpty())
+        }
     }
 
     @Test fun aMoveThatNeverHappened_leavesNoNote() {
@@ -197,6 +221,21 @@ class LightTest {
         val r = Vault.openWithKeys(FileBlobStore(dir), v.keys)
         val e = r.children(Vault.RECOVERED).single()
         assertArrayEquals(data(n, 2), r.content(e.path))
+    }
+
+    /** A copy written and checked but cut off before its rename is kept (the original may already be deleted). */
+    @Test fun aCheckedCopyCutOffBeforeItsRename_isKept() {
+        val dir = tmp.newFolder("v")
+        val v = Vault.create(FileBlobStore(dir), code)
+        v.importStream("D", "kept.bin", ByteArrayInputStream(data(9000, 1)), 9000, 3)
+        val f = stored(dir).single()
+        val t = File(f.parentFile, BlobStore.TEMP_PREFIX + f.name)
+        assertTrue(f.renameTo(t))
+        t.setLastModified(System.currentTimeMillis() - 3 * 3600_000L)
+        val r = Vault.openWithKeys(FileBlobStore(dir), v.keys)
+        assertArrayEquals(data(9000, 1), r.content("D/kept.bin"))
+        assertTrue(working(dir).isEmpty())
+        assertEquals(1, stored(dir).size)
     }
 
     // ------------------------------------------------------------ the inbox

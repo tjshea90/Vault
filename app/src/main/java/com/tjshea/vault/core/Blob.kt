@@ -66,8 +66,11 @@ interface BlobStore {
      * what is inside it. Vault hides them the next time it is open (Vault.takeInbox).
      */
     fun inbox(): List<InboxItem> = emptyList()
-    /** Moves the inbox file at [rel] into [DATA_DIR] as [name], by renaming it (instant); false when it cannot. */
-    fun adoptInbox(rel: String, name: String): Boolean = false
+    /**
+     * Moves the inbox file at [rel] into [DATA_DIR] as [name], by renaming it (instant); false when it cannot, or
+     * when it no longer has [length] and [modified] (it is still being written).
+     */
+    fun adoptInbox(rel: String, name: String, length: Long, modified: Long): Boolean = false
     /** Reads an inbox file (when it cannot be renamed in, it is copied). */
     fun openInbox(rel: String): java.io.InputStream = throw IOException("Cannot read $rel")
     /** Deletes an inbox file once its copy in the vault is checked; true when it is gone. */
@@ -90,6 +93,8 @@ interface BlobStore {
         const val MOVING_PREFIX = ".m-"
         /** The sealed note (name, folder, length) written before a file is moved in, so a cut-off move finishes. */
         const val JOURNAL_PREFIX = ".j-"
+        /** A second note with the length the file really had, when it changed between listing and moving. */
+        const val FIX_PREFIX = ".k-"
         private val STORED = Regex("[0-9a-f]{20}")
         /** True for the name of a stored file (20 hex digits); anything else in the folder itself is Tj's. */
         fun isStoredName(name: String) = STORED.matches(name)
@@ -304,14 +309,20 @@ class BlobFooter(
     }
 }
 
-/** The note written before a file is moved in: where it goes in the vault, and its length. Sealed with the vault key. */
-class MoveJournal(val path: String, val modified: Long, val length: Long) {
+/**
+ * The note written before a file is moved in: where it goes in the vault, its length, and the IV its scrambling
+ * will use (so a cut-off backup can be told from the file's own bytes). Sealed with the vault key.
+ */
+class MoveJournal(val path: String, val modified: Long, val length: Long, val iv: ByteArray? = null) {
     companion object {
         fun parse(b: ByteArray, key: ByteArray): MoveJournal {
             val parts = String(Gcm.openPacked(key, b), Charsets.UTF_8).split('\n')
-            if (parts.size < 4 || parts[0] != "j1") throw IOException("Bad move note")
-            return MoveJournal(parts[1], parts[2].toLong(), parts[3].toLong())
+            if (parts.size < 4 || (parts[0] != "j1" && parts[0] != "j2")) throw IOException("Bad move note")
+            val iv = if (parts[0] == "j2" && parts.size > 4 && parts[4].length == 32) hexToBytes(parts[4]) else null
+            return MoveJournal(parts[1], parts[2].toLong(), parts[3].toLong(), iv)
         }
     }
-    fun bytes(key: ByteArray): ByteArray = Gcm.sealPacked(key, "j1\n$path\n$modified\n$length".toByteArray(Charsets.UTF_8))
+    fun with(length: Long) = MoveJournal(path, modified, length, iv)
+    fun bytes(key: ByteArray): ByteArray =
+        Gcm.sealPacked(key, "j2\n$path\n$modified\n$length\n${iv?.let { bytesToHex(it) } ?: ""}".toByteArray(Charsets.UTF_8))
 }
