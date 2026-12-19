@@ -117,10 +117,15 @@ class FileStoreTest {
         File(srcDir, "Pics/x.jpg").writeBytes(Random(5).nextBytes(10_000))
         File(srcDir, "Pics/Old/y.jpg").writeBytes(Random(6).nextBytes(1_500_000))
         File(srcDir, "Pics/Empty").mkdirs()
+        // Files written in the last half minute may still be downloading: they are left for later. These are older.
+        val old = System.currentTimeMillis() - 120_000
+        File(srcDir, "Pics/x.jpg").setLastModified(old); File(srcDir, "Pics/Old/y.jpg").setLastModified(old)
+        File(srcDir, "Pics/new.part").writeBytes(ByteArray(10))
         val job = Job("test")
         Transfers(ctx.contentResolver, v, null, true).importPaths(listOf(File(srcDir, "Pics")), "", true, job)
-        assertTrue(job.failed.toString(), job.failed.isEmpty())
-        assertFalse("the folder is gone from the tablet", File(srcDir, "Pics").exists())
+        assertEquals(job.failed.toString(), 1, job.failed.size)
+        assertTrue("a file still being written stays", File(srcDir, "Pics/new.part").isFile)
+        assertFalse("the rest is gone from the tablet", File(srcDir, "Pics/x.jpg").exists() || File(srcDir, "Pics/Old").exists())
         assertArrayEquals(Random(6).nextBytes(1_500_000), v.content("Pics/Old/y.jpg"))
         assertArrayEquals(Random(5).nextBytes(10_000), v.content("Pics/x.jpg"))
         assertTrue(v.isDir("Pics/Empty"))
