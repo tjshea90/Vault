@@ -471,6 +471,23 @@ class VaultTest {
             v.crashAt = 0
             expect("Cut/cut at $step.bin", data(n, step))
         }
+        // A file that grew between being listed and being moved, cut off right after the move.
+        run {
+            val n = 9000
+            val src = File(target, "src-grew").apply { writeBytes(data(n, 21)) }
+            v.crashAt = 1
+            try { v.adopt("Cut", "grew.bin", 5, 4000) { v.store.moveInFile(src.path, it) }; fail() } catch (_: Vault.Crash) {}
+            v.crashAt = 0
+            expect("Cut/grew.bin", data(n, 21))
+        }
+        // A checked copy cut off before its rename (under its temporary name).
+        run {
+            val b = data(5000, 22)
+            v.add("Kept", "temp.bin", b)
+            val f = File(dir, BlobStore.DATA_DIR).listFiles()!!.single { it.name == v.entry("Kept/temp.bin")!!.blob }
+            f.renameTo(File(f.parentFile, BlobStore.TEMP_PREFIX + f.name))
+            expect("Kept/temp.bin", b)
+        }
         // One file as 1.0.3 kept it (in the folder itself, only its start scrambled) and one as 1.0.4 (whole AES).
         val old = data(200_000, 9)
         writeV1(dir, v, "Old/from-103.bin", old)
