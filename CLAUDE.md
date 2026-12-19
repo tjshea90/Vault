@@ -21,20 +21,31 @@ the GitHub Release. Separate from the novig / Vigilant projects; nothing here to
   (`.k-<id>` if the length changed) -> backup appended + synced -> footer state 1 + synced -> head/tail written ->
   state 0 -> backup dropped (new footer at L, truncate) -> rename to `<id>` -> journals deleted. `load()` finishes
   any `.m-` (`finishPendingMoves`); moves under way in this process (`inFlight`, shared `OP_LOCK`) are never touched.
+  A move that cannot finish while the file is still unchanged is put back where it was (`moveBack`, `undoMove`). A
+  recovery notes any new length/IV in `.k-` before converting. Orphan notes are kept a month unless the stored file
+  exists (a missed listing must never cost a move its note). A failed read-back is reported, never accepted.
   Only used with direct storage access (FileBlobStore); through SAF, inbox files are copied, checked, deleted.
 - Direct storage access (1.1.0, asked once): READ/WRITE_EXTERNAL_STORAGE + requestLegacyExternalStorage on
   Android 10 (MANAGE_EXTERNAL_STORAGE on 11+). `Stores.open` then uses FileBlobStore on the folder's plain path
   (checked: same key file both ways). Inbox: anything Tj puts in the vault folder itself (not dot-names, not 20-hex
-  files) is hidden on open after Tj's first yes; files modified in the last minute wait. The own picker
+  files with a vault header/footer) is hidden on open after Tj's first yes, tied to that folder
+  (`Settings.inboxFolder`); files modified in the last minute wait. Never in a shared folder (`Stores.sharedFolder`:
+  a storage root, or DCIM/Download/Android... itself), never a folder holding a `.vk`, never `Android/` with data/obb. The own picker
   (`ImportActivity`) never shows dot-names, `Android` at a storage root, or any folder holding a `.vk`.
 - Writes: always to a `.t-` temp name, checked, then renamed (`Vault.finish`); temps over an hour old are
   removed at load unless they are a complete, checked v3 file (then kept). Renames rewrite only the sealed name
   (v1/v2 header bytes 44.., v3 footer bytes 56..2040); a damaged name of our salt is salvaged. Every mutation takes
   `Vault.opLock`.
 - Recovery code: 20 Crockford base32 characters; keys by PBKDF2-SHA256 (12000). The PIN seals the code and keys
-  in app prefs; `allowBackup=false`.
+  in app prefs; `allowBackup=false`. A damaged or mismatched `.vk` never locks the vault: the salts in the stored
+  files are tried (app and PC tool) and the `.vk` rewritten. Setup refuses Android/data|obb|media and `.data`, and
+  asks before switching away from a set-up vault.
 - File-manager access: `VaultProvider` (DocumentsProvider), roots only while unlocked; reads through
   `openProxyFileDescriptor` (seekable, never written out unscrambled).
+  Saves from other apps (1.1.1): only modes "w"/"wt" (whole new copy; "rw"/"a" refused), on their own thread,
+  committed only when the writer closed cleanly (`checkError`), never an empty save over a file with content. A
+  short read is an error, never a quiet end. Vault's own pickers pass EXTRA_EXCLUDE_SELF and `Transfers` refuses
+  its authority as a source or destination.
 - Import/export copy, read back, check CRC32 and length, then remove the original, except a move on the same
   storage with direct access, which renames (above). Never delete a volume root (docId ending in ":"); never take
   the vault's own folder (or any folder holding a `.vk`) into the vault. A long job is cancelled when the vault

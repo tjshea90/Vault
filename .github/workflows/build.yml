@@ -45,6 +45,11 @@ jobs:
           python3 tools/recover_vault.py "$F/vault" "$(cat $F/code.txt)" "$RUNNER_TEMP/restored"
           diff -r "$F/expected" "$RUNNER_TEMP/restored"
           echo "Restored byte for byte with the code only"
+          # The same with the key file damaged (cut to nothing, as an interrupted copy leaves it): the files carry the rest.
+          cp -r "$F/vault" "$RUNNER_TEMP/damaged" && : > "$RUNNER_TEMP/damaged/.vk"
+          python3 tools/recover_vault.py "$RUNNER_TEMP/damaged" "$(cat $F/code.txt)" "$RUNNER_TEMP/restored2"
+          diff -r "$F/expected" "$RUNNER_TEMP/restored2"
+          echo "Restored byte for byte with a damaged key file too"
       - name: Check the APK
         run: |
           APK=app/build/outputs/apk/release/app-release.apk

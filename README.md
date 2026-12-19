@@ -54,7 +54,8 @@ file manager, and keeps what is inside out of sight of guests, the gallery and o
 - **Use it like a folder:** list or grid, sort, search, breadcrumbs, long-press to select, then copy, move,
   rename, delete, details, open with, or move out of the vault.
 - **Watch and read in place:** tap a movie or document; it opens at once, seekable.
-- **From other apps:** while Vault is unlocked, the system file picker and Files app show a **Vault** place.
+- **From other apps:** while Vault is unlocked, the system file picker and Files app show a **Vault** place. Other apps can open
+  files there and save whole new versions; a save that fails or writes nothing keeps the old copy.
 - **Lock:** a PIN. Vault locks when the screen turns off, and when you leave it (right away by default; up to
   15 minutes in Settings). It does not lock while a movie or document it opened is still playing.
 

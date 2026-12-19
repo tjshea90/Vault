@@ -176,13 +176,14 @@ class Transfers(
         }
     }
 
-    private fun walk(tree: Uri, docId: String, rel: String, out: ArrayList<Src>, job: Job) {
+    /** Lists the folder [docId] into [out]; false (and nothing listed) when it holds a vault. */
+    private fun walk(tree: Uri, docId: String, rel: String, out: ArrayList<Src>, job: Job): Boolean {
         val kids = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
         val cols = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED)
         val found = ArrayList<Src>()
         cr.query(kids, cols, null, null, null)?.use { c ->
             while (c.moveToNext()) {
-                if (job.cancelled) return
+                if (job.cancelled) return true
                 val id = c.getString(0) ?: continue
                 val name = c.getString(1) ?: continue
                 if (insideVaultFolder(tree.authority, id)) continue
@@ -197,13 +198,15 @@ class Transfers(
         if (found.any { !it.isDir && it.name == KeyFile.NAME }) {
             if (rel.isEmpty()) throw IOException("That folder holds a vault; it was left as it is")
             job.failed.add("$rel: it holds a vault, so it was left as it is")
-            return
+            return false
         }
         for (s in found) {
             // Paths are kept relative to the picked folder ("Sub/file.mp4"), the picked folder itself being "".
-            out.add(s)
-            if (s.isDir) walk(tree, s.docId!!, s.rel, out, job)
+            if (!s.isDir) { out.add(s); continue }
+            val sub = ArrayList<Src>()
+            if (walk(tree, s.docId!!, s.rel, sub, job)) { out.add(s); out.addAll(sub) }
         }
+        return true
     }
 
     private fun removeIfEmpty(tree: Uri, docId: String) {

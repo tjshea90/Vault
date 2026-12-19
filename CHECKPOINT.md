@@ -20,6 +20,18 @@
   reads pictures and text straight from the vault (Android's file bridge failed intermittently on the emulator); the
   provider retries the bridge and no longer leaks its open count.
 
+- 1.1.1 (2026-12-19, Tj: "full pass to make sure nothing will corrupt files or cause data loss"): three
+  independent reviews (storage core, app, recovery; notes in the task folder review-*.md). Fixed: damaged .vk no
+  longer locks the vault (salts from the files; PC tool too), cut-off recoveries note their length/IV, failed
+  read-backs reported, unfinished moves put back, orphan notes kept a month, Tj's own 20-hex/dot files left alone,
+  vaults never swallowed (inbox and folder import), inbox never sweeps shared folders and its yes is per folder,
+  selection dropped when the list changes + names in the delete prompt, provider saves only whole and clean, own
+  place never a source, files still being written not moved in, exports fsynced before the vault copy goes,
+  setup asks before switching vaults and refuses Android/data and .data, lockout capped against clock changes,
+  names capped without splitting emoji, PC tool: odd names, big files streamed, unreadable files named + exit code,
+  output inside the vault refused. Tests: DataSafetyTest (JVM, 10), DataSafetyDeviceTest (emulator, 7), CI
+  recovery also with a damaged .vk.
+
 ## Open
 - Signing: permanent key in signing/ from version 1.0.1. 1.0.0 used a throwaway key, so moving to 1.0.1 needs one uninstall.
 - Unverified: whether File Manager+ lists third-party storage providers; FM+ shares cannot delete the original (the app says so).
