@@ -9,7 +9,10 @@ import com.tjshea.vault.core.CancelledException
 import com.tjshea.vault.core.Entry
 import com.tjshea.vault.core.NoSpaceException
 import com.tjshea.vault.core.Vault
+import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
+import com.tjshea.vault.core.FileBlobStore
 import java.util.zip.CRC32
 
 /** A long piece of work the screen shows with a progress bar and a Cancel button. */
@@ -33,7 +36,11 @@ class Job(val title: String) {
  * after that, so nothing is lost if the tablet dies half-way. Volume roots are never removed, and the vault's
  * own folder is never taken into the vault.
  */
-class Transfers(private val cr: ContentResolver, private val v: Vault, private val vaultTree: Uri?) {
+class Transfers(
+    private val cr: ContentResolver, private val v: Vault, private val vaultTree: Uri?,
+    /** True when Vault may use the tablet's storage with plain paths (then files are moved in by renaming them). */
+    private val fileAccess: Boolean = false,
+) {
     private class Src(val uri: Uri, val name: String, val size: Long, val modified: Long, val isDir: Boolean, val docId: String?, val rel: String)
 
     private val vaultDocId: String? = vaultTree?.let { runCatching { DocumentsContract.getTreeDocumentId(it) }.getOrNull() }
@@ -93,6 +100,11 @@ class Transfers(private val cr: ContentResolver, private val v: Vault, private v
     private fun importOne(s: Src, destDir: String, move: Boolean, job: Job) {
         job.current = s.name
         try {
+            // A file File Manager+ (or the storage itself) points to by its path: moved in at once, nothing copied.
+            if (move && fileAccess) {
+                val f = Stores.pathOfUri(cr, s.uri, s.name, s.size)
+                if (f != null && !insideVault(f) && moveInPath(f, destDir, s.name, job)) return
+            }
             val input = cr.openInputStream(s.uri) ?: throw IOException("cannot be read")
             input.use { v.importStream(destDir, s.name, it, s.size, s.modified, { n -> job.add(n) }, { job.cancelled }) }
             if (move && !removeOriginal(s.uri)) synchronized(job.kept) { job.kept.add(s.name) }
@@ -122,6 +134,7 @@ class Transfers(private val cr: ContentResolver, private val v: Vault, private v
     fun importTree(tree: Uri, destDir: String, move: Boolean, job: Job) {
         val rootId = DocumentsContract.getTreeDocumentId(tree)
         if (insideVaultFolder(tree.authority, rootId)) throw IOException("That is the vault's own folder")
+        if (fileAccess) Stores.pathOf(tree)?.takeIf { it.isDirectory && !rootId.endsWith(":") }?.let { importPaths(listOf(it), destDir, move, job); return }
         val rootName = queryName(DocumentsContract.buildDocumentUriUsingTree(tree, rootId)) ?: rootId.substringAfterLast('/').substringAfter(':').ifEmpty { "Folder" }
         val all = ArrayList<Src>()
         walk(tree, rootId, "", all, job)
@@ -185,6 +198,99 @@ class Transfers(private val cr: ContentResolver, private val v: Vault, private v
     private fun queryName(uri: Uri): String? = runCatching {
         cr.query(uri, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
     }.getOrNull()
+
+    // ------------------------------------------------------------ in, with plain paths (the in-app picker)
+
+    /** The vault's own folder as a plain path, when it has one. */
+    private val vaultDir: File? = (v.store as? FileBlobStore)?.dir ?: vaultTree?.let { Stores.pathOf(it) }
+
+    private fun canon(f: File): String = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
+
+    /** True for the vault's own folder, anything in it, and any folder that holds it. */
+    private fun insideVault(f: File): Boolean {
+        val vd = vaultDir ?: return false
+        val a = canon(f)
+        val b = canon(vd)
+        return a == b || a.startsWith("$b/")
+    }
+
+    private fun holdsVault(d: File): Boolean {
+        val vd = vaultDir ?: return false
+        return canon(vd).startsWith(canon(d) + "/")
+    }
+
+    /**
+     * Moves the file [f] into [destDir] by renaming it (instant, see Vault.adopt); false when it cannot be renamed
+     * in (another disk), so the caller copies it.
+     */
+    private fun moveInPath(f: File, destDir: String, name: String, job: Job): Boolean {
+        val len = f.length()
+        val e = v.adopt(destDir, name, f.lastModified(), len) { tmp -> v.store.moveInFile(f.path, tmp) } ?: return false
+        job.add(minOf(len, Int.MAX_VALUE.toLong()).toInt())
+        return e.path.isNotEmpty()
+    }
+
+    /**
+     * Files and whole folders picked in Vault's own picker (plain paths). Folders are rebuilt inside [destDir] with
+     * everything in them. When moving, each file is renamed into the vault (instant) or, from another disk, copied,
+     * checked and then deleted; emptied folders are removed afterwards. The vault's own folder is never taken.
+     */
+    fun importPaths(paths: List<File>, destDir: String, move: Boolean, job: Job) {
+        class P(val f: File, val rel: String)
+        val dirs = ArrayList<P>()
+        val files = ArrayList<P>()
+        fun walk(d: File, rel: String) {
+            if (job.cancelled) return
+            for (c in d.listFiles().orEmpty().sortedBy { it.name }) {
+                if (insideVault(c)) continue
+                val r = "$rel/${c.name}"
+                if (c.isDirectory) { dirs.add(P(c, r)); walk(c, r) } else if (c.isFile) files.add(P(c, r))
+            }
+        }
+        for (p in paths) {
+            if (insideVault(p)) { job.failed.add("${p.name}: it is part of the vault's own folder"); continue }
+            if (p.isDirectory) { dirs.add(P(p, p.name)); walk(p, p.name) }
+            else if (p.isFile) files.add(P(p, p.name))
+            else job.failed.add("${p.name}: it is gone")
+        }
+        job.totalItems = files.size
+        job.totalBytes = files.sumOf { it.f.length() }
+        val made = HashMap<String, String>()
+        for (d in dirs.sortedBy { it.rel.count { c -> c == '/' } }) {
+            if (job.cancelled) return
+            val parentRel = d.rel.substringBeforeLast('/', "")
+            val parent = if (parentRel.isEmpty()) destDir else made[parentRel] ?: continue
+            made[d.rel] = runCatching { v.mkdir(parent, d.f.name).path }.getOrElse { job.failed.add("${d.f.name}: ${it.message}"); continue }
+        }
+        for (p in files) {
+            if (job.cancelled || job.stoppedForSpace) break
+            val parentRel = p.rel.substringBeforeLast('/', "")
+            val dir = if (parentRel.isEmpty()) destDir else made[parentRel] ?: continue
+            job.current = p.f.name
+            try {
+                val moved = move && moveInPath(p.f, dir, p.f.name, job)
+                if (!moved) {
+                    val size = p.f.length()
+                    FileInputStream(p.f).use { v.importStream(dir, p.f.name, it, size, p.f.lastModified(), { n -> job.add(n) }, { job.cancelled }) }
+                    if (move && !p.f.delete()) synchronized(job.kept) { job.kept.add(p.f.name) }
+                }
+            } catch (e: CancelledException) {
+                job.cancelled = true
+            } catch (e: NoSpaceException) {
+                job.stoppedForSpace = true
+                job.failed.add("${p.f.name}: not enough free space")
+            } catch (e: Throwable) {
+                job.failed.add("${p.f.name}: ${e.message ?: "failed"}")
+            }
+            job.doneItems++
+        }
+        if (move && !job.cancelled) {
+            // Emptied folders, deepest first; never one that still holds something (or the vault).
+            for (d in dirs.sortedByDescending { it.rel.count { c -> c == '/' } }) {
+                if (!holdsVault(d.f) && d.f.list()?.isEmpty() == true) d.f.delete()
+            }
+        }
+    }
 
     // ------------------------------------------------------------ out
 

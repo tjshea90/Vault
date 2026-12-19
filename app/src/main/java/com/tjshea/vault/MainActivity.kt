@@ -41,6 +41,10 @@ class MainActivity : Activity() {
         private const val REQ_FILES = 11
         private const val REQ_TREE_IN = 12
         private const val REQ_TREE_OUT = 13
+        private const val REQ_PICK_IN = 14
+        private const val REQ_ACCESS = 15
+        /** Files put in the vault folder this recently may still be being copied there: they wait. */
+        private const val INBOX_SETTLE_MS = 10_000L
     }
 
     private val app get() = VaultApp.app
@@ -116,8 +120,8 @@ class MainActivity : Activity() {
         applyView()
 
         fab.setOnClickListener { addMenu() }
-        findViewById<Button>(R.id.emptyAddFiles).setOnClickListener { pickFiles() }
-        findViewById<Button>(R.id.emptyAddFolder).setOnClickListener { pickTree(REQ_TREE_IN) }
+        findViewById<Button>(R.id.emptyAddFiles).setOnClickListener { addFromTablet() }
+        findViewById<Button>(R.id.emptyAddFolder).setOnClickListener { pickFiles() }
         findViewById<Button>(R.id.pasteCancel).setOnClickListener { clip = null; updatePasteBar() }
         findViewById<Button>(R.id.pasteHere).setOnClickListener { paste() }
 
@@ -143,7 +147,12 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        if (app.vault == null) showLock() else { restoreDir(); hideLock(); refresh() }
+        if (app.vault == null) showLock() else { restoreDir(); hideLock(); refresh(); afterOpen() }
+    }
+
+    /** Each time the vault is shown open: offer faster storage access once, and hide what was put in its folder. */
+    private fun afterOpen() {
+        if (!offerAccess()) checkInbox()
     }
 
     override fun onStop() {
@@ -196,6 +205,7 @@ class MainActivity : Activity() {
                 if (app.vault?.isDir(dir) != true) dir = ""
                 refresh()
                 app.vault?.let { v -> if (v.unreadable > 0) toast("${v.unreadable} stored files could not be read") }
+                afterOpen()
             } else {
                 pad.msg.text = err
                 pad.shake()
@@ -217,7 +227,7 @@ class MainActivity : Activity() {
         empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
         emptyText.text = when {
             !q.isNullOrBlank() -> "Nothing matches \"$q\""
-            dir.isEmpty() -> "Your vault is empty"
+            dir.isEmpty() -> "Your vault is empty\n\nAdd files and whole folders here, or move them with File Manager+ into the folder \"${v.store.label}\": Vault hides them when you open it."
             else -> "This folder is empty"
         }
         findViewById<View>(R.id.emptyActions).visibility = if (q.isNullOrBlank()) View.VISIBLE else View.GONE
@@ -409,18 +419,36 @@ class MainActivity : Activity() {
 
     private fun addMenu() {
         val pm = PopupMenu(this, fab)
-        pm.menu.add(0, 1, 0, "Add files")
-        pm.menu.add(0, 2, 1, "Add a folder")
-        pm.menu.add(0, 3, 2, "New folder")
+        pm.menu.add(0, 1, 0, "Add files and folders")
+        pm.menu.add(0, 2, 1, "Add from another app")
+        if (!Stores.hasFileAccess(this)) pm.menu.add(0, 4, 2, "Add a folder")
+        pm.menu.add(0, 3, 3, "New folder")
         pm.setOnMenuItemClickListener {
             when (it.itemId) {
-                1 -> pickFiles()
-                2 -> pickTree(REQ_TREE_IN)
+                1 -> addFromTablet()
+                2 -> pickFiles()
                 3 -> newFolder()
+                4 -> pickTree(REQ_TREE_IN)
             }
             true
         }
         pm.show()
+    }
+
+    /** Vault's own picker of the tablet's files and folders (needs storage access; asks for it first). */
+    private fun addFromTablet() {
+        if (!Stores.hasFileAccess(this)) {
+            Ui.dialog(this).setTitle("Allow access to your files?")
+                .setMessage("To add whole folders, and to move files in instantly instead of copying them, Vault needs access to the tablet's files. Your files stay hidden just as before.")
+                .setPositiveButton("Allow") { _, _ -> requestAccess() }
+                .setNeutralButton("Use another app") { _, _ -> pickFiles() }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        val vaultDir = (app.vault?.store as? com.tjshea.vault.core.FileBlobStore)?.dir?.path ?: settings.treeUri?.let { Stores.pathOf(it)?.path }
+        app.externalLaunch = false
+        startActivityForResult(ImportActivity.intent(this, if (dir.isEmpty()) "Vault" else dir.substringAfterLast('/'), vaultDir), REQ_PICK_IN)
     }
 
     private fun pickFiles() {
@@ -441,8 +469,18 @@ class MainActivity : Activity() {
     @Deprecated("Framework activity result")
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         super.onActivityResult(req, res, data)
+        if (req == REQ_ACCESS) { app.externalLaunch = false; accessAnswered(); return }
         if (res != RESULT_OK || data == null) { pendingExport = null; return }
         when (req) {
+            REQ_PICK_IN -> {
+                val paths = data.getStringArrayListExtra(ImportActivity.EXTRA_PATHS).orEmpty().map { java.io.File(it) }
+                val move = data.getBooleanExtra(ImportActivity.EXTRA_MOVE, true)
+                if (paths.isEmpty()) return
+                val target = dir
+                runJob(if (move) "Moving into Vault" else "Copying into Vault", if (move) "Moved into Vault" else "Copied into Vault") { v, job ->
+                    transfers(v).importPaths(paths, target, move, job)
+                }
+            }
             REQ_FILES -> {
                 val uris = ArrayList<Uri>()
                 data.clipData?.let { c -> for (i in 0 until c.itemCount) uris.add(c.getItemAt(i).uri) }
@@ -450,7 +488,7 @@ class MainActivity : Activity() {
                 if (uris.isNotEmpty()) importAsk(uris.size.let { if (it == 1) "1 file" else "$it files" }) { move ->
                     val target = dir
                     runJob("Moving into Vault", if (move) "Moved into Vault" else "Copied into Vault") { v, job ->
-                        Transfers(contentResolver, v, settings.treeUri).importUris(uris, target, move, job)
+                        transfers(v).importUris(uris, target, move, job)
                     }
                 }
             }
@@ -459,7 +497,7 @@ class MainActivity : Activity() {
                 importAsk("this folder and everything in it") { move ->
                     val target = dir
                     runJob("Moving into Vault", if (move) "Moved into Vault" else "Copied into Vault") { v, job ->
-                        Transfers(contentResolver, v, settings.treeUri).importTree(tree, target, move, job)
+                        transfers(v).importTree(tree, target, move, job)
                     }
                 }
             }
@@ -469,11 +507,89 @@ class MainActivity : Activity() {
                 val move = pendingExportMove
                 pendingExport = null
                 runJob(if (move) "Moving out of Vault" else "Saving copies", if (move) "Moved out of Vault" else "Copies saved") { v, job ->
-                    Transfers(contentResolver, v, settings.treeUri).export(paths, tree, move, job)
+                    transfers(v).export(paths, tree, move, job)
                 }
             }
         }
     }
+
+    private fun transfers(v: Vault) = Transfers(contentResolver, v, settings.treeUri, Stores.hasFileAccess(this))
+
+    // ------------------------------------------------------------ storage access and the vault folder's inbox
+
+    /** Asks once for direct storage access when it would make this vault faster. True when it asked. */
+    private fun offerAccess(): Boolean {
+        if (settings.askedAccess || Stores.hasFileAccess(this) || !Stores.couldBeFaster(settings.treeUri)) return false
+        settings.askedAccess = true
+        Ui.dialog(this).setTitle("Make Vault faster?")
+            .setMessage("Let Vault use the tablet's files directly. Then you can add whole folders at once, files move in instantly instead of being copied, and everything opens faster.\n\nYour files stay hidden and scrambled as before.")
+            .setPositiveButton("Allow") { _, _ -> requestAccess() }
+            .setNegativeButton("Not now") { _, _ -> checkInbox() }
+            .setOnCancelListener { checkInbox() }
+            .show()
+        return true
+    }
+
+    private fun requestAccess() {
+        app.externalLaunch = true
+        if (Build.VERSION.SDK_INT >= 30) {
+            val i = Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))
+            try { startActivityForResult(i, REQ_ACCESS) } catch (e: ActivityNotFoundException) { app.externalLaunch = false; toast("Allow file access for Vault in the tablet's settings") }
+        } else {
+            requestPermissions(arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE), REQ_ACCESS)
+        }
+    }
+
+    override fun onRequestPermissionsResult(req: Int, perms: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(req, perms, results)
+        if (req != REQ_ACCESS) return
+        app.externalLaunch = false
+        accessAnswered()
+    }
+
+    private fun accessAnswered() {
+        if (!Stores.hasFileAccess(this)) { checkInbox(); return }
+        app.io.execute {
+            val ok = app.useFastestStore()
+            app.main.post {
+                if (ok) toast("Vault is now using faster storage access")
+                refresh()
+                checkInbox()
+            }
+        }
+    }
+
+    /**
+     * Hides what Tj put straight into the vault folder (with File Manager+: Move or Copy, then Paste there):
+     * files and whole folders go into the top of the vault, keeping their folders. Something still being copied
+     * there waits, and is looked at again shortly.
+     */
+    private fun checkInbox() {
+        val v = app.vault ?: return
+        if (inboxBusy || progress != null) return
+        inboxBusy = true
+        app.io.execute {
+            val items = runCatching { v.store.inbox() }.getOrDefault(emptyList())
+            app.main.post {
+                inboxBusy = false
+                if (items.isEmpty() || app.vault !== v || isFinishing) return@post
+                val files = items.count { !it.isDir }
+                var waiting = 0
+                runJob("Hiding new files", "Hidden in Vault") { vv, job ->
+                    job.totalItems = files
+                    job.totalBytes = items.filter { !it.isDir }.sumOf { it.length }
+                    val r = vv.takeInbox("", System.currentTimeMillis() - INBOX_SETTLE_MS, { n -> job.current = n; job.doneItems++ }, { job.cancelled })
+                    job.doneItems = r.files + r.failed.size
+                    job.doneBytes = job.totalBytes
+                    job.failed.addAll(r.failed)
+                    waiting = r.waiting
+                }
+                app.main.postDelayed({ if (waiting > 0 && app.vault === v) checkInbox() }, INBOX_SETTLE_MS + 2_000)
+            }
+        }
+    }
+
+    private var inboxBusy = false
 
     private fun importAsk(what: String, go: (Boolean) -> Unit) {
         Ui.dialog(this).setTitle("Move into Vault?")
@@ -689,14 +805,16 @@ class MainActivity : Activity() {
                 4 -> { app.io.execute { Thumbs.clearAll() }; toast("Picture cache cleared") }
                 5 -> app.io.execute {
                     val speed = runCatching { Vault.scrambleSpeed() }.getOrDefault(0.0)
-                    val left = v.partlyScrambled()
+                    val left = v.olderFormat()
                     val skipped = v.upgradeSkipped()
                     val text = "Folder: ${v.store.label}\nFiles: ${v.descendants("").count { !it.isDir }}\nSize: ${Files.size(v.totalBytes())}" +
                         (if (free >= 0) "\nFree space: ${Files.size(free)}" else "") +
-                        (if (speed > 0) "\nScrambling speed on this device: ${"%.0f".format(speed)} MB a second" else "") +
-                        (if (left.isNotEmpty()) "\n\n${left.size} files saved by an older version are being fully scrambled in the background, one at a time. Until then only their start is scrambled. It goes fastest with the app open and nothing playing." else "") +
+                        "\nStorage access: " + (if (v.store is com.tjshea.vault.core.FileBlobStore) "direct (fastest)" else "through the file picker") +
+                        (if (speed > 0) "\nUnscrambling speed on this device: ${"%.0f".format(speed)} MB a second" else "") +
+                        (if (left.isNotEmpty()) "\n\n${left.size} files saved by an older version are being re-stored in the new, lighter format in the background, one at a time, so they open as fast as new ones. They open normally meanwhile." else "") +
                         (if (skipped > 0) "\n${skipped} of them must wait for more free space (each needs room for a second copy while it is redone)." else "") +
-                        "\n\nEverything is kept, scrambled and with random names, in a hidden folder inside that folder. If this app is removed or breaks, reinstall it, choose \"I have a recovery code\", pick the same folder and type the code. The folder can also be read on a computer with the recovery tool (see the README)."
+                        "\n\nTo add a lot at once with File Manager+: move files or whole folders into the folder \"${v.store.label}\". Vault hides them the next time you open it." +
+                        "\n\nEverything is kept with random names in a hidden folder inside that folder; names are sealed, and the start and end of every file are scrambled so nothing can be opened or previewed. If this app is removed or breaks, reinstall it, choose \"I have a recovery code\", pick the same folder and type the code. The folder can also be read on a computer with the recovery tool (see the README)."
                     app.main.post { if (!isFinishing) Ui.message(this, "About this vault", text) }
                 }
             }

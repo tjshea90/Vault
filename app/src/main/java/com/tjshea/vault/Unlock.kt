@@ -23,12 +23,11 @@ object Unlock {
                 } else {
                     s.recordSuccess()
                     val tree = s.treeUri ?: throw NoVaultException()
-                    val store = SafBlobStore(app.contentResolver, tree)
-                    if (!store.reachable()) {
+                    if (!SafBlobStore(app.contentResolver, tree).reachable()) {
                         "The vault folder cannot be reached. It may have been moved, renamed or deleted, or the SD card is out. " +
                             "Use Forgot PIN to choose the folder again with your recovery code."
                     } else {
-                        val v = Vault.openWithKeys(store, secrets.keys, s.readCache())
+                        val v = Vault.openWithKeys(Stores.open(app, tree), secrets.keys, s.readCache())
                         app.main.post { app.unlocked(v) }
                         null
                     }

@@ -74,7 +74,7 @@ class ShareActivity : Activity() {
         }
         app.main.post(tick)
         app.jobs.execute {
-            val err = runCatching { Transfers(contentResolver, v, app.settings.treeUri).importUris(uris, "", true, job) }.exceptionOrNull()
+            val err = runCatching { Transfers(contentResolver, v, app.settings.treeUri, Stores.hasFileAccess(this)).importUris(uris, "", true, job) }.exceptionOrNull()
             app.main.post {
                 runCatching { p.dialog.dismiss() }
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

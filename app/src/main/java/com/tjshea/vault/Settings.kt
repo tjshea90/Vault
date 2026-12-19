@@ -46,6 +46,11 @@ class Settings(private val ctx: Context) {
         get() = p.getBoolean("grid", false)
         set(v) { p.edit().putBoolean("grid", v).apply() }
 
+    /** True once Vault asked for direct storage access (asked once; it can be allowed later from the + menu). */
+    var askedAccess: Boolean
+        get() = p.getBoolean("askedAccess", false)
+        set(v) { p.edit().putBoolean("askedAccess", v).apply() }
+
     var lockDelayMs: Long
         get() = p.getLong("lockDelay", 0L)
         set(v) { p.edit().putLong("lockDelay", v).apply() }

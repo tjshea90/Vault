@@ -41,8 +41,9 @@ class VaultApp : Application() {
     }
     /**
      * Upkeep in the background, one small step at a time: moves files 1.0.3 kept in the open folder into
-     * the hidden one, and fully scrambles files 1.0.3 scrambled only at the start. It gives way at once to
-     * anything Tj is doing (a job, a player, the viewer) and stops when the vault locks.
+     * the hidden one, and re-stores files of 1.0.3 and 1.0.4 in the light format of 1.1.0, so they open as fast
+     * as new ones. It gives way at once to anything Tj is doing (a job, a player, the viewer) and stops when the
+     * vault locks.
      */
     private val upkeepThread: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread({ Process.setThreadPriority(Process.THREAD_PRIORITY_LOWEST); r.run() }, "vault-upkeep")
@@ -140,6 +141,28 @@ class VaultApp : Application() {
             Vault.Upkeep.STOPPED -> scheduleUpkeep(v, 30_000)
             Vault.Upkeep.NOTHING_LEFT -> {}
         }
+    }
+
+    /**
+     * Reopens the vault through direct storage access when it is allowed now (after Tj allowed it), keeping the
+     * same keys and index. Call off the main thread. True when it switched.
+     */
+    fun useFastestStore(): Boolean {
+        val v = vault ?: return false
+        if (v.store is com.tjshea.vault.core.FileBlobStore) return false
+        if (jobs.activeCount > 0 || jobs.queue.isNotEmpty()) return false
+        val tree = settings.treeUri ?: return false
+        val store = Stores.open(this, tree)
+        if (store !is com.tjshea.vault.core.FileBlobStore) return false
+        saveCache(v)
+        val nv = runCatching { Vault.openWithKeys(store, v.keys, settings.readCache()) }.getOrNull() ?: return false
+        val done = java.util.concurrent.CountDownLatch(1)
+        main.post {
+            if (vault === v) { v.onChange = null; unlocked(nv) }
+            done.countDown()
+        }
+        done.await()
+        return vault === nv
     }
 
     fun lock() {
