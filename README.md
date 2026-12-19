@@ -5,25 +5,29 @@ file manager, and keeps what is inside out of sight of guests, the gallery and o
 
 ## How it hides files
 - Everything is kept in **one folder you choose** on the tablet's storage. The stored files sit in a hidden
-  `.data` folder inside it, each under a random name with no extension, with their **whole content scrambled**
-  (AES-256-CTR) and the real name and folder sealed in the file's header (AES-GCM). `.nomedia` files keep the
-  gallery and players out. A file manager shows the folder as empty; even with hidden files shown, it sees
-  only meaningless files.
-- Nothing can be read without the PIN or the recovery code: not the files, not their names, not the folder
-  names, not the thumbnails (sealed too) and not the last folder you were in. Opening a file reads it through
-  Vault, which unscrambles it on the fly: nothing is ever written out in the clear. When Vault locks, an app it
-  opened a file in can read no more of it.
-- Big movies still start and seek at once: unscrambling is done only for the part being read (measured speed is
-  in Settings > About).
-- Files saved by 1.0.3 had only their first 64 KB scrambled. From 1.0.4 they are re-scrambled whole in the
-  background, one at a time (new copy written and checked first, then the old one removed). Settings > About
-  says how many are left.
+  `.data` folder inside it, each under a random name with no extension. `.nomedia` files keep the gallery and
+  players out. A file manager shows the folder as empty; even with hidden files shown, it sees only meaningless
+  files.
+- **Light scrambling (1.1.0):** the real name and folder of every file are sealed (AES-GCM) in a footer at the end
+  of the stored file, and the first 1 MB and last 256 KB of its content are scrambled with a per-file key. That is
+  enough that nothing can be opened, previewed or recognised (pictures, films, documents and archives all need
+  their start or end), and it costs almost nothing: the tablet unscrambles at most 1.25 MB per file and reads the
+  rest as it is. The goal is hiding from file managers, the gallery and guests, not strong encryption: someone
+  with a computer and skill could read the middle of a large file.
+- Opening a file reads it through Vault, which unscrambles on the fly: nothing is ever written out in the clear.
+  When Vault locks, an app it opened a file in can read no more of it.
+- Files saved by 1.0.3 and 1.0.4 still open. They are re-stored in the light format in the background, one at a
+  time (new copy written and checked first, then the old one removed), so they open as fast as new ones.
 - Limits: someone with root on the tablet could try PINs without the wait; a guest can still delete the folder,
   so give it a dull name.
 
 ## Keeping files safe
 - Every copy (into the vault, out of it, inside it) is written under a hidden temporary name, read back and
-  checked, and only then given its real name; the original is removed only after that. A crash, a power cut or
+  checked, and only then given its real name; the original is removed only after that.
+- A file **moved in** by renaming is never copied: a sealed note is written first, the file is renamed into the
+  hidden folder, a backup of its scrambled start and end is appended, then the scrambling is done in place and
+  the backup dropped. A crash or power cut at any moment is finished the next time Vault opens (or by the computer
+  tool), from the backup or from the start; nothing is ever scrambled twice or cut short. A crash, a power cut or
   a full disk leaves the original whole, and the unfinished copy is cleaned up later.
 - Renames and moves rewrite only the sealed name. If even that is cut off, the content is kept and the file
   comes back under its last known name, or in **Recovered files**.
@@ -37,13 +41,20 @@ file manager, and keeps what is inside out of sight of guests, the gallery and o
 - The recovery code is shown once at setup (and again in Settings, behind the PIN). Write it on paper.
 
 ## Using it
-- **Move files in:** the + button (files or a whole folder), or **Share → Move to Vault** from File Manager+,
-  the gallery or any app. Each file is copied, read back and checked before the original is removed.
+- **Faster storage access (asked once):** let Vault use the tablet's files directly. Then whole folders can be
+  added, files move in **instantly** (they are renamed into the vault, not copied: a 4 GB film takes as long as a
+  photo), and everything lists and opens faster. Without it Vault still works through the file picker, copying.
+- **Add files and folders:** the + button opens Vault's own picker of the tablet's storage: tick files and whole
+  folders (with everything inside), then **Move into Vault** (or **Copy in**). Folders keep their structure.
+- **With File Manager+:** move (or copy) files or whole folders into the vault's folder, the dull-named one you
+  picked. The next time Vault opens, it hides them, keeping their folders. Something still being copied there waits
+  a minute and is hidden after. Vault asks the first time.
+- **From another app:** "Add from another app" (File Manager+'s picker, files only), or **Share → Move to Vault**.
+  With storage access these are moved in instantly too when the file is on the tablet's own storage.
 - **Use it like a folder:** list or grid, sort, search, breadcrumbs, long-press to select, then copy, move,
   rename, delete, details, open with, or move out of the vault.
-- **Watch and read in place:** tap a movie or document; it opens in your usual player or reader, seekable.
-- **From other apps:** while Vault is unlocked, the system file picker and Files app show a **Vault** place, so
-  any app that uses the picker can open from it or save into it. It disappears when Vault locks.
+- **Watch and read in place:** tap a movie or document; it opens at once, seekable.
+- **From other apps:** while Vault is unlocked, the system file picker and Files app show a **Vault** place.
 - **Lock:** a PIN. Vault locks when the screen turns off, and when you leave it (right away by default; up to
   15 minutes in Settings). It does not lock while a movie or document it opened is still playing.
 

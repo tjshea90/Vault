@@ -1,4 +1,4 @@
-# Checkpoint — Vault (2026-12-17)
+# Checkpoint — Vault (2026-12-19)
 
 ## Done
 - App complete for a first try: scrambled storage with recovery code, chosen SAF folder, file-manager screens (list/grid, sort, search, folders, thumbnails, move in/out, copy/move, rename, delete, info), PIN lock that locks on screen-off and background, setup/restore, Share → Vault, storage provider (Vault shows in the system Files app and pickers while unlocked, seekable for video).
@@ -9,10 +9,22 @@
 
 - 1.0.4 (audit, 2026-12-17): whole-content scrambling (format v2) with a background upgrade of 1.0.3 files; stored files in a hidden `.data` folder; every copy through a temp name + check; renames rewrite only the name (salvage if cut off); key file rebuilt if damaged; sealed thumbnails and last folder; reads stop when locked; PIN lockout in Settings; export via a hidden temp name; speed and upgrade progress in Settings > About; PC tool reads v1, v2 and both layouts. 28 JVM tests, 14 emulator tests (new SafStoreTest runs the real storage path through a debug-only folder provider; CI now runs the test classes one by one with a time limit, because Gradle's connected run hung). Released: https://github.com/tjshea90/Vault/releases/tag/v1.0.4 (versionCode 31, same key, CN=Vault).
 
+- 1.1.0 (in progress, 2026-12-19; Tj: import whole folders from File Manager+, behave like a plain folder, very light
+  scrambling, as fast as a file manager): format v3 (only start/end scrambled, footer), files moved in by renaming
+  (crash-safe journal + backup), direct storage access (asked once), own picker for files and whole folders
+  (ImportActivity), the vault folder as an inbox for File Manager+ (hidden on open after a first yes), FM+ picker and
+  share paths moved in instantly, v1/v2 re-stored as v3 in the background, gallery index told about moved files.
+  An independent review's findings fixed (two Vault objects, files growing or still copying, setup on a non-empty
+  folder, Android folder, twins in the PC tool). 43 JVM tests; PC tool restores the fixture byte for byte;
+  emulator: FileStoreTest (direct access on Android 10, 64 MB moved in instantly) passes.
+
 ## Open
 - Signing: permanent key in signing/ from version 1.0.1. 1.0.0 used a throwaway key, so moving to 1.0.1 needs one uninstall.
 - Unverified: whether File Manager+ lists third-party storage providers; FM+ shares cannot delete the original (the app says so).
 
 ## Next
+- 1.1.0: TapToOpenTest picture and PDF failed on the emulator after ScreenshotTest granted storage access (text and
+  zip pass); diagnostics logging added (commit 08cb049). Read the "--- app log ---" part of the device job, fix, then
+  CI green, then dispatch build.yml with version=1.1.0, check CN=Vault, report to Tj.
 - Tj installs 1.0.4 over 1.0.3 and checks: files still open, Settings > About shows the speed and the count of files left to re-scramble going down, the vault folder looks empty in File Manager+.
 - Unverified on the real tablet: scrambling speed (MT8168), whether its storage provider can move files (if not, 1.0.3 files move into `.data` as they are re-scrambled), whether File Manager+ can browse Vault's provider.

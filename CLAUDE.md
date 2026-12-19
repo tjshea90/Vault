@@ -9,22 +9,36 @@ the GitHub Release. Separate from the novig / Vigilant projects; nothing here to
   targetSdk/compileSdk 36, AGP 8.13.2, Kotlin 2.3.10, Gradle 8.14.3.
 - Storage: one copy of every file in a folder Tj picks through SAF (survives uninstall). Stored files in its
   hidden `.data` subfolder (1.0.4+; 1.0.3 kept them in the folder itself, still read and moved in the
-  background). Random 20-hex names, 2048-byte header with the path sealed by AES-GCM. Format v2 (1.0.4+):
-  header byte 9 = 1, metadata "v2", whole content XOR AES-CTR. v1 (1.0.3): only the first 64 KiB, re-scrambled
-  in the background by `Vault.upgradeOne` (new copy checked before the old is removed). 1.0.3 refuses v2 headers.
+  background). Random 20-hex names. Format v3 (1.1.0+, Tj 2026-12-19: "very simple and extremely lightweight ...
+  hiding, not strong encryption"): content first, only the first 1 MiB and last 256 KiB XORed with a 64 KiB per-file
+  pad (AES-CTR keystream of the file's IV), 2048-byte footer at the end with the path sealed by AES-GCM. v2 (1.0.4:
+  2048-byte header, whole content AES-CTR) and v1 (1.0.3: header, first 64 KiB) still read and re-stored as v3 in
+  the background by `Vault.upgradeOne` (new copy checked before the old is removed). Folder records stay v2 headers.
   Format: `core/Blob.kt`. The PC tool `tools/recover_vault.py` must stay in step with it (CI checks both on the
-  same fixture, which holds a v1 and v2 files). Never change the format without a migration that keeps the old
-  copy until the new one is checked.
+  same fixture: v1, v2, v3, moved-in files and cut-off moves). Never change the format without a migration that
+  keeps the old copy until the new one is checked.
+- Moving in by renaming (`Vault.adopt`): journal `.j-<id>` (path, length, IV) -> rename to `.data/.m-<id>` ->
+  (`.k-<id>` if the length changed) -> backup appended + synced -> footer state 1 + synced -> head/tail written ->
+  state 0 -> backup dropped (new footer at L, truncate) -> rename to `<id>` -> journals deleted. `load()` finishes
+  any `.m-` (`finishPendingMoves`); moves under way in this process (`inFlight`, shared `OP_LOCK`) are never touched.
+  Only used with direct storage access (FileBlobStore); through SAF, inbox files are copied, checked, deleted.
+- Direct storage access (1.1.0, asked once): READ/WRITE_EXTERNAL_STORAGE + requestLegacyExternalStorage on
+  Android 10 (MANAGE_EXTERNAL_STORAGE on 11+). `Stores.open` then uses FileBlobStore on the folder's plain path
+  (checked: same key file both ways). Inbox: anything Tj puts in the vault folder itself (not dot-names, not 20-hex
+  files) is hidden on open after Tj's first yes; files modified in the last minute wait. The own picker
+  (`ImportActivity`) never shows dot-names, `Android` at a storage root, or any folder holding a `.vk`.
 - Writes: always to a `.t-` temp name, checked, then renamed (`Vault.finish`); temps over an hour old are
-  deleted at load. Renames rewrite only header bytes 44.. (the IV survives); a header that fails to open but
-  has our salt is salvaged. Every mutation takes `Vault.opLock`.
-- Thumbnails (app cache) and the last folder (prefs) are sealed with keys derived from the vault key.
+  removed at load unless they are a complete, checked v3 file (then kept). Renames rewrite only the sealed name
+  (v1/v2 header bytes 44.., v3 footer bytes 56..2040); a damaged name of our salt is salvaged. Every mutation takes
+  `Vault.opLock`.
 - Recovery code: 20 Crockford base32 characters; keys by PBKDF2-SHA256 (12000). The PIN seals the code and keys
   in app prefs; `allowBackup=false`.
 - File-manager access: `VaultProvider` (DocumentsProvider), roots only while unlocked; reads through
   `openProxyFileDescriptor` (seekable, never written out unscrambled).
-- Import/export always copy, read back, check CRC32 and length, then remove the original. Never delete a volume
-  root (docId ending in ":"); never take the vault's own folder into the vault.
+- Import/export copy, read back, check CRC32 and length, then remove the original, except a move on the same
+  storage with direct access, which renames (above). Never delete a volume root (docId ending in ":"); never take
+  the vault's own folder (or any folder holding a `.vk`) into the vault. A long job is cancelled when the vault
+  locks, and unlocking waits for it to stop (`VaultApp.running`, `waitForJobs`).
 - The permanent release key is committed in `signing/` (Tj's choice, 2026-12-16; the repo is private): every
   build signs with it, so updates install over each other. Never print the passwords, never make the repo
   public, never replace the key (a new key forces an uninstall). CI fails a release not signed CN=Vault.
