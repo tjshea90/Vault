@@ -60,3 +60,10 @@ the GitHub Release. Separate from the novig / Vigilant projects; nothing here to
 
 ## Handoff
 `CHECKPOINT.md` says what is done and what comes next. Commit and push after every step.
+
+## Cut-off handoff rule (Tj, 2026-12-20, permanent)
+
+Any session can be cut off by a usage limit at any moment, and the next session may be a different Claude account that has nothing but this GitHub repo. So:
+- **Before any work:** read `CLAUDE.md` and `HANDOFF.md`, then `CHECKPOINT.md`.
+- **During work:** commit and push to your work branch after every finished step, never only at the end. A push to `main` runs the tests and builds; only a `v*` tag publishes a release. Work that is not pushed does not exist for the next account.
+- **Keep the handoff current at every push:** `HANDOFF.md` (the entry point) and `CHECKPOINT.md` (done and released versions) must together always say what is done, what is in progress, the exact next step, the files touched and how to resume (branch and commands). If something in them is no longer true, fix it in the same push.
