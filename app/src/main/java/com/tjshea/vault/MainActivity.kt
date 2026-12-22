@@ -83,6 +83,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        SpeedUp.later(this, null) // a first install; nothing to do once this version is compiled
         if (!app.isSetUp()) {
             startActivity(Intent(this, SetupActivity::class.java))
             finish()
