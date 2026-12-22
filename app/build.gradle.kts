@@ -84,6 +84,3 @@ dependencies {
     androidTestImplementation("androidx.test:rules:1.6.1")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
-
-// Speed profile: Android compiles the whole app when it is installed (see the script and tools/SpeedProfile.java); no library is added.
-apply(from = rootProject.file("gradle/speed-profile.gradle"))
