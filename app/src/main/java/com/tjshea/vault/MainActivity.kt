@@ -846,6 +846,7 @@ class MainActivity : Activity() {
                         (if (free >= 0) "\nFree space: ${Files.size(free)}" else "") +
                         "\nStorage access: " + (if (v.store is com.tjshea.vault.core.FileBlobStore) "direct (fastest)" else "through the file picker") +
                         (if (speed > 0) "\nUnscrambling speed on this device: ${"%.0f".format(speed)} MB a second" else "") +
+                        "\n" + SpeedUp.status(this).replaceFirstChar { it.uppercase() } +
                         (if (left.isNotEmpty()) "\n\n${left.size} files saved by an older version are being re-stored in the new, lighter format in the background, one at a time, so they open as fast as new ones. They open normally meanwhile." else "") +
                         (if (skipped > 0) "\n${skipped} of them must wait for more free space (each needs room for a second copy while it is redone)." else "") +
                         (if (Stores.sharedFolder(settings.treeUri)) "\n\nThis vault sits in a folder other apps also use, so Vault never hides what is put there by itself. To add a lot at once, use Add files and folders." else "\n\nTo add a lot at once with File Manager+: move files or whole folders into the folder \"${v.store.label}\". Vault hides them the next time you open it.") +
