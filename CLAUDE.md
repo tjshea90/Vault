@@ -52,6 +52,7 @@ the GitHub Release. Separate from the novig / Vigilant projects; nothing here to
   storage with direct access, which renames (above). Never delete a volume root (docId ending in ":"); never take
   the vault's own folder (or any folder holding a `.vk`) into the vault. A long job is cancelled when the vault
   locks, and unlocking waits for it to stop (`VaultApp.running`, `waitForJobs`).
+- **Release check first, every time (Tj, 2026-12-26; rule 3 of "Standing rules for all work" in `CLAUDE.md`):** before a `v*` tag, which publishes a release, compare with the last released version. Nothing that worked may be broken, slower or gone, and no more battery, CPU or RAM than needed (look for battery leaks and races). Write what was tested, and what was not, into the handoff.
 - The permanent release key is committed in `signing/` (Tj's choice, 2026-12-16; the repo is private): every
   build signs with it, so updates install over each other. Never print the passwords, never make the repo
   public, never replace the key (a new key forces an uninstall). CI fails a release not signed CN=Vault.
@@ -96,3 +97,7 @@ Added on top of every other rule in this file; it changes and removes none of th
 **4. Models and effort** (Tj, 2026-12-19, the model updated 2026-12-21): "claude code workers should be deployed at Opus 5.6 at Their maximum Effort level. Agents and subagents should be opus 5.6 max". This holds wherever a model or an effort can be chosen; a session that can't choose its own carries on with the one it has. The best code quality comes before time and usage.
 
 **5. Big Java jobs** (Tj, 2026-12-20): for a large job in Java code (many files, or a big round of changes), install the Java language server (jdtls) at the start of the session, so that the jdtls-lsp plugin catches errors while editing. Small jobs skip it, because the GitHub Actions build still catches compile errors.
+
+**6. Review findings** (Tj, 2026-12-12): "Do not assume correctness". Check every finding in the code before you fix it.
+
+**A new repository** gets all of these rules in its `CLAUDE.md`, and a `HANDOFF.md`, with its first commit.
