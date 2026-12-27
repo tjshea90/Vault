@@ -69,7 +69,7 @@ class ScreenshotTest {
     @Test fun screens() {
         val app = VaultApp.app
         app.registerActivityLifecycleCallbacks(tracker)
-        val dir = File(ctx.cacheDir, "shot-vault").apply { deleteRecursively() }
+        val dir = File(ctx.filesDir, "shot-vault").apply { deleteRecursively() }
         val code = RecoveryCode.generate()
         val v = Vault.create(FileBlobStore(dir), code)
         fun add(d: String, n: String, b: ByteArray) = v.importStream(d, n, ByteArrayInputStream(b), b.size.toLong(), System.currentTimeMillis() - n.length * 86_400_000L)

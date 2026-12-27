@@ -33,9 +33,9 @@ system picker (that way has to show real names).
 
 ## Steps
 - [x] Read the code, list the traces
-- [ ] Code: Wipe, Traces, Thumbs in memory, opaque addresses, dialogs, lock on close
-- [ ] Code: default apps
-- [ ] Type check and JVM tests here
+- [x] Code: Wipe, Traces, Thumbs in memory, opaque addresses, dialogs, lock on close
+- [x] Code: default apps
+- [x] Type check and JVM tests here
 - [ ] Device tests (CleanCloseTest) and a shell test with real swipes, kills, restart, VLC, update over 1.1.1
 - [ ] Before and after: start, open, memory
 - [ ] Independent review; check each finding in the code

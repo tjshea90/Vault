@@ -10,10 +10,12 @@ Work branch: `claude/vault-clean-close-default-apps` (from main eafdb24). Plan, 
 Tj's request, word for word (2026-12-27, 23:20Z):
 > For my vault app, Make it so as soon as I close the app or swipe it out of my recent apps, it immediately and permanently deletes all cache, temporary files, and any traces of any of the files from inside the vault. Ensure that this does not delete or corrupt or otherwise negatively affect any files or data inside the vault. The goal is to clear traces of the apps when I leave the vault and it locks, not to corrupt or destroy anything inside the vault. Also, allow me to choose which apps to open my files with by default. For example, I want all video files to open with vlc media player
 
-- **Done:** code read, list of traces made (research file).
-- **Doing now:** code (Wipe, Traces, Thumbs, provider, dialogs, default apps).
-- **Exact next step:** see the "Steps" list at the end of the research file; the first one not ticked.
-- **Files touched so far:** HANDOFF.md, research/CLEAN_CLOSE_2026-12-27.md.
+- **Done:** code read, traces listed; the code of both parts (Wipe, Traces, Thumbs in memory, opaque addresses, windows
+  closed at lock, lock on close, cut-off exports, DefaultApps); JVM tests (WipeTest) and device tests (CleanCloseTest) written.
+- **Doing now:** running the device tests in GitHub Actions (`gh api -X POST repos/tjshea90/Vault/actions/workflows/build.yml/dispatches -f ref=claude/vault-clean-close-default-apps`)
+  and writing the end-to-end test (`tools/clean_close/`: real swipes, kills, restart, VLC, update over the released 1.1.1).
+- **Exact next step:** the "Steps" list in the research file; the first one not ticked.
+- **Files touched so far:** `git diff --stat main...HEAD`.
 - Never put a real file name, PIN, code or key of Tj's vault in this repo.
 
 ## Where things stand (2026-12-20)
