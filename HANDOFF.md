@@ -3,14 +3,27 @@
 The entry point for a Claude session or account with no context. Rule: `CLAUDE.md`, "Cut-off handoff rule".
 Keep this file true at every push; `CHECKPOINT.md` keeps the full list of what is done and released.
 
+## IN PROGRESS: "clean when closed" and default apps (started 2026-12-27, for release 1.2.0)
+Work branch: `claude/vault-clean-close-default-apps` (from main eafdb24). Plan, findings and test results:
+`research/CLEAN_CLOSE_2026-12-27.md`. Nothing of it is on `main` or released until this section says so.
+
+Tj's request, word for word (2026-12-27, 23:20Z):
+> For my vault app, Make it so as soon as I close the app or swipe it out of my recent apps, it immediately and permanently deletes all cache, temporary files, and any traces of any of the files from inside the vault. Ensure that this does not delete or corrupt or otherwise negatively affect any files or data inside the vault. The goal is to clear traces of the apps when I leave the vault and it locks, not to corrupt or destroy anything inside the vault. Also, allow me to choose which apps to open my files with by default. For example, I want all video files to open with vlc media player
+
+- **Done:** code read, list of traces made (research file).
+- **Doing now:** code (Wipe, Traces, Thumbs, provider, dialogs, default apps).
+- **Exact next step:** see the "Steps" list at the end of the research file; the first one not ticked.
+- **Files touched so far:** HANDOFF.md, research/CLEAN_CLOSE_2026-12-27.md.
+- Never put a real file name, PIN, code or key of Tj's vault in this repo.
+
 ## Where things stand (2026-12-20)
 - **Done:** the app is released; the newest release is v1.1.1 (versionCode 51, signed CN=Vault),
   https://github.com/tjshea90/Vault/releases/tag/v1.1.1. Version history: `CHECKPOINT.md`.
 - **Speed profile (Tj asked 2026-12-22 for all his apps):** measured on an Android 10 emulator, 12 runs each, not compiled
   against compiled whole: start 707 / 700 ms, scrolling 90 / 91 ms of processor time: no difference, so nothing was built.
   How it is done where it helps: `tools/SpeedProfile.java` and `SpeedUp` in tjshea90/Portfolio.
-- **In progress:** nothing that this file knows of. Check `git log --oneline -10` and the newest branches first.
-- **Next step:** whatever Tj asks next; nothing is queued in the repo.
+- **In progress:** the section above. Check `git log --oneline -10` and the newest branches first.
+- **Next step:** finish the section above.
 - **Files touched by the last change:** see `git log -1 --stat`.
 
 ## How to resume
