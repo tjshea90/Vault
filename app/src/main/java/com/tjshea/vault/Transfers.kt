@@ -336,8 +336,12 @@ class Transfers(
 
     // ------------------------------------------------------------ out
 
+    /** Notes half-written copies while they are being written (null in tests). */
+    private var parts: Traces.Parts? = null
+
     /** Copies (or moves) [paths] into a folder picked with the folder picker, checking every copy. */
-    fun export(paths: List<String>, tree: Uri, move: Boolean, job: Job) {
+    fun export(paths: List<String>, tree: Uri, move: Boolean, job: Job, noting: Traces.Parts? = null) {
+        parts = noting
         val rootId = DocumentsContract.getTreeDocumentId(tree)
         if (insideVaultFolder(tree.authority, rootId)) throw IOException("Pick a folder outside the vault's own folder")
         val top = paths.mapNotNull { v.entry(it) }
@@ -371,27 +375,35 @@ class Transfers(
         job.current = e.name
         var made: Uri? = null
         try {
-            val temp = ".vault-part-" + com.tjshea.vault.core.Rand.hex(6)
-            made = DocumentsContract.createDocument(cr, parentUri, "application/octet-stream", temp) ?: throw IOException("could not be made there")
-            writeAndCheck(e, made, job)
-            val named = runCatching { DocumentsContract.renameDocument(cr, made, e.name) }.getOrNull()
+            val temp = Traces.newPartName()
+            val part = DocumentsContract.createDocument(cr, parentUri, "application/octet-stream", temp) ?: throw IOException("could not be made there")
+            made = part
+            parts?.writing(part, temp)
+            writeAndCheck(e, part, job)
+            val named = runCatching { DocumentsContract.renameDocument(cr, part, e.name) }.getOrNull()
             if (named == null) {
                 // This place cannot rename: write it again under its real name.
-                runCatching { DocumentsContract.deleteDocument(cr, made) }
+                discard(part)
                 made = DocumentsContract.createDocument(cr, parentUri, Files.mime(e.name), e.name) ?: throw IOException("could not be made there")
                 writeAndCheck(e, made, job)
             }
             made = null
+            if (named != null) parts?.finished(part)
             if (move) v.removeAfterExport(e)
             job.doneItems++
         } catch (x: CancelledException) {
             job.cancelled = true
-            made?.let { runCatching { DocumentsContract.deleteDocument(cr, it) } }
+            made?.let { discard(it) }
         } catch (x: Throwable) {
-            made?.let { runCatching { DocumentsContract.deleteDocument(cr, it) } }
+            made?.let { discard(it) }
             job.failed.add("${e.name}: ${x.message ?: "failed"}")
             job.doneItems++
         }
+    }
+
+    /** Deletes a copy that was not finished; when that fails, its note stays and the next start tries again. */
+    private fun discard(doc: Uri) {
+        if (runCatching { DocumentsContract.deleteDocument(cr, doc) }.getOrDefault(false)) parts?.finished(doc)
     }
 
     private fun writeAndCheck(e: Entry, to: Uri, job: Job) {
@@ -410,7 +422,10 @@ class Transfers(
         var len = 0L
         (cr.openInputStream(to) ?: throw IOException("cannot be read back")).use { inp ->
             val buf = ByteArray(128 * 1024)
-            while (true) { val n = inp.read(buf); if (n < 0) break; back.update(buf, 0, n); len += n }
+            while (true) {
+                if (job.cancelled) throw CancelledException()
+                val n = inp.read(buf); if (n < 0) break; back.update(buf, 0, n); len += n
+            }
         }
         if (len != e.size || back.value != crc) throw IOException("the copy did not match; the vault kept it")
     }

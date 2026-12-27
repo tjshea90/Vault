@@ -87,6 +87,12 @@ object Stores {
         return pathOfDocId(id)
     }
 
+    /** The plain path of a document in the tablet's storage ("…/tree/<folder>/document/<file>"), or null. */
+    fun pathOfDoc(doc: Uri): File? {
+        if (doc.authority != EXTERNAL) return null
+        return runCatching { DocumentsContract.getDocumentId(doc) }.getOrNull()?.let { pathOfDocId(it) }
+    }
+
     /** True when files can really be written in [dir] with plain paths (a test file is made and removed). */
     private fun writable(dir: File): Boolean = runCatching {
         val t = File(dir, ".w-" + System.nanoTime())

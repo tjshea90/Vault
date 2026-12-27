@@ -130,21 +130,20 @@ class MainActivity : Activity() {
         pad = PinPad(lockView) { pin -> tryUnlock(pin) }
         pad.forgot.setOnClickListener { Unlock.forgot(this) }
 
-        dir = state?.getString("dir") ?: ""
-        dirKnown = state?.getString("dir") != null
+        dirSealed = state?.getString("dirSealed")
         app.addLockListener(onLock)
         app.addChangeListener(onChange)
     }
 
     override fun onDestroy() {
-        super.onDestroy()
         app.removeLockListener(onLock)
         app.removeChangeListener(onChange)
+        super.onDestroy()
     }
 
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
-        out.putString("dir", dir)
+        out.putString("dirSealed", dirSealed)
     }
 
     override fun onStart() {
@@ -155,25 +154,33 @@ class MainActivity : Activity() {
     /** Each time the vault is shown open: offer faster storage access once, and hide what was put in its folder. */
     private fun afterOpen() {
         if (!offerAccess()) checkInbox()
+        val held = heldReports.toList()
+        heldReports.clear()
+        for (r in held) r()
     }
 
     override fun onStop() {
+        // Android keeps the saved state: the folder goes in it sealed. Before super.onStop(), which may lock Vault.
+        app.vault?.let { dirSealed = settings.sealDir(it.keys, dir) }
         super.onStop()
         app.vault?.let { settings.setLastDir(it.keys, dir) }
     }
 
     /** Set when [dir] already holds where Tj was (from the saved state or the sealed setting). */
     private var dirKnown = false
+    /** Where Tj was, sealed with the vault's key, for the state Android saves and gives back. */
+    private var dirSealed: String? = null
 
     private fun restoreDir() {
         if (dirKnown) return
         dirKnown = true
-        app.vault?.let { v -> dir = settings.lastDir(v.keys) }
+        app.vault?.let { v -> dir = dirSealed?.let { settings.openDir(v.keys, it) } ?: settings.lastDir(v.keys) }
     }
 
     // ------------------------------------------------------------ lock
 
     private fun showLock() {
+        Ui.closeDialogs(this)
         mode?.finish()
         searchItem?.collapseActionView()
         lockView.visibility = View.VISIBLE
@@ -184,7 +191,10 @@ class MainActivity : Activity() {
         pad.title.text = "Enter your PIN"
         pad.msg.text = ""
         items = emptyList()
-        adapter.notifyDataSetChanged()
+        grid.adapter = adapter // set again: the rows kept for scrolling still hold names and pictures
+        crumbs.removeAllViews()
+        actionBar?.title = getString(R.string.app_name)
+        actionBar?.subtitle = null
         updateBack()
     }
 
@@ -328,32 +338,7 @@ class MainActivity : Activity() {
 
     private fun open(e: Entry) {
         if (e.isDir) { go(e.path); return }
-        if (ViewerActivity.modeOf(e.name) != null) {
-            startActivity(ViewerActivity.intent(this, e.path, items.filter { !it.isDir }.map { it.path }))
-            return
-        }
-        val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(VaultProvider.uriOf(e.path), Files.mime(e.name))
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        launchExternal(intent, e)
-    }
-
-    private fun openWith(e: Entry) {
-        val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(VaultProvider.uriOf(e.path), Files.mime(e.name))
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        launchExternal(Intent.createChooser(intent, "Open ${e.name} with"), e)
-    }
-
-    private fun launchExternal(intent: Intent, e: Entry) {
-        app.externalLaunch = true
-        try {
-            startActivity(intent)
-        } catch (x: ActivityNotFoundException) {
-            app.externalLaunch = false
-            val ext = Files.ext(e.name)
-            Ui.message(this, "No app to open it", if (ext.isEmpty()) "No app on this tablet opens this file." else "No app on this tablet opens .$ext files. Install one (for example a video player or a PDF reader) and try again.")
-        }
+        DefaultApps.open(this, e, items.filter { !it.isDir }.map { it.path })
     }
 
     // ------------------------------------------------------------ menus
@@ -364,6 +349,7 @@ class MainActivity : Activity() {
         searchItem = s
         val sv = s.actionView as SearchView
         sv.queryHint = "Search the vault"
+        sv.imeOptions = sv.imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         sv.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
             override fun onQueryTextSubmit(q: String): Boolean { sv.clearFocus(); return true }
             override fun onQueryTextChange(q: String): Boolean {
@@ -516,7 +502,8 @@ class MainActivity : Activity() {
                 val move = pendingExportMove
                 pendingExport = null
                 runJob(if (move) "Moving out of Vault" else "Saving copies", if (move) "Moved out of Vault" else "Copies saved") { v, job ->
-                    transfers(v).export(paths, tree, move, job)
+                    val parts = Traces.Parts(applicationContext, tree, settings.treeUri)
+                    try { transfers(v).export(paths, tree, move, job, parts) } finally { parts.close() }
                 }
             }
         }
@@ -529,12 +516,12 @@ class MainActivity : Activity() {
     /** Asks once for direct storage access when it would make this vault faster. True when it asked. */
     private fun offerAccess(): Boolean {
         if (settings.askedAccess || Stores.hasFileAccess(this) || !Stores.couldBeFaster(settings.treeUri)) return false
-        settings.askedAccess = true
+        // Asked once: noted when Tj answers, since the question goes away when Vault locks.
         Ui.dialog(this).setTitle("Make Vault faster?")
             .setMessage("Let Vault use the tablet's files directly. Then you can add whole folders at once, files move in instantly instead of being copied, and everything opens faster.\n\nYour files stay hidden and scrambled as before.")
-            .setPositiveButton("Allow") { _, _ -> requestAccess() }
-            .setNegativeButton("Not now") { _, _ -> checkInbox() }
-            .setOnCancelListener { checkInbox() }
+            .setPositiveButton("Allow") { _, _ -> settings.askedAccess = true; requestAccess() }
+            .setNegativeButton("Not now") { _, _ -> settings.askedAccess = true; checkInbox() }
+            .setOnCancelListener { settings.askedAccess = true; checkInbox() }
             .show()
         return true
     }
@@ -689,9 +676,15 @@ class MainActivity : Activity() {
         if (job.stoppedForSpace) lines.add("Stopped because the storage is full. Free some space and try again; nothing was lost.")
         if (job.kept.isNotEmpty()) lines.add("These are safely in the vault, but their originals could not be removed, so delete them yourself:\n" + job.kept.take(15).joinToString("\n") { "• $it" } + if (job.kept.size > 15) "\n…and ${job.kept.size - 15} more" else "")
         if (job.failed.isNotEmpty()) lines.add("Not done:\n" + job.failed.take(15).joinToString("\n") { "• $it" } + if (job.failed.size > 15) "\n…and ${job.failed.size - 15} more" else "")
-        if (lines.isEmpty()) toast("$doneWord: ${if (ok == 1) "1 file" else "$ok files"}")
-        else Ui.message(this, "$doneWord: ${if (ok == 1) "1 file" else "$ok files"}", lines.joinToString("\n\n"))
+        val head = "$doneWord: ${if (ok == 1) "1 file" else "$ok files"}"
+        if (lines.isEmpty()) { toast(head); return }
+        val show = { Ui.message(this, head, lines.joinToString("\n\n")); Unit }
+        // Vault locked meanwhile: the names wait for the PIN too.
+        if (app.vault == null) heldReports.add(show) else show()
     }
+
+    /** What long jobs that ended after Vault locked still have to say. In memory only. */
+    private val heldReports = ArrayList<() -> Unit>()
 
     // ------------------------------------------------------------ selection
 
@@ -733,7 +726,7 @@ class MainActivity : Activity() {
                 R.id.s_delete -> deleteAsk(sel)
                 R.id.s_rename -> rename(sel[0])
                 R.id.s_export -> exportAsk(sel.map { it.path })
-                R.id.s_open_with -> openWith(sel[0])
+                R.id.s_open_with -> DefaultApps.ask(this@MainActivity, sel[0])
                 R.id.s_info -> info(sel[0])
             }
             m.finish()
@@ -821,6 +814,7 @@ class MainActivity : Activity() {
         val di = delays.indexOf(settings.lockDelayMs).coerceAtLeast(0)
         val free = v.store.freeSpace()
         val rows = arrayOf(
+            "Default apps",
             "Show my recovery code",
             "Change PIN",
             "Lock when I leave: ${delayNames[di]}",
@@ -830,14 +824,15 @@ class MainActivity : Activity() {
         )
         Ui.dialog(this).setTitle("Settings").setItems(rows) { _, which ->
             when (which) {
-                0 -> askPin("Show my recovery code") { s -> showCode(s.code) }
-                1 -> askPin("Change PIN") { s -> changePin(s) }
-                2 -> Ui.dialog(this).setTitle("Lock when I leave Vault").setSingleChoiceItems(delayNames, di) { d, w ->
+                0 -> DefaultApps.settings(this)
+                1 -> askPin("Show my recovery code") { s -> showCode(s.code) }
+                2 -> askPin("Change PIN") { s -> changePin(s) }
+                3 -> Ui.dialog(this).setTitle("Lock when I leave Vault (closing it always locks at once)").setSingleChoiceItems(delayNames, di) { d, w ->
                     settings.lockDelayMs = delays[w]; d.dismiss()
                 }.show()
-                3 -> checkAll()
-                4 -> { app.io.execute { Thumbs.clearAll() }; toast("Picture cache cleared") }
-                5 -> app.io.execute {
+                4 -> checkAll()
+                5 -> { Thumbs.wipe(); app.io.execute { Traces.sweep(app) }; toast("Picture cache cleared") }
+                6 -> app.io.execute {
                     val speed = runCatching { Vault.scrambleSpeed() }.getOrDefault(0.0)
                     val left = v.olderFormat()
                     val skipped = v.upgradeSkipped()
@@ -849,7 +844,7 @@ class MainActivity : Activity() {
                         (if (skipped > 0) "\n${skipped} of them must wait for more free space (each needs room for a second copy while it is redone)." else "") +
                         (if (Stores.sharedFolder(settings.treeUri)) "\n\nThis vault sits in a folder other apps also use, so Vault never hides what is put there by itself. To add a lot at once, use Add files and folders." else "\n\nTo add a lot at once with File Manager+: move files or whole folders into the folder \"${v.store.label}\". Vault hides them the next time you open it.") +
                         "\n\nEverything is kept with random names in a hidden folder inside that folder; names are sealed, and the start and end of every file are scrambled so nothing can be opened or previewed. If this app is removed or breaks, reinstall it, choose \"I have a recovery code\", pick the same folder and type the code. The folder can also be read on a computer with the recovery tool (see the README)."
-                    app.main.post { if (!isFinishing) Ui.message(this, "About this vault", text) }
+                    app.main.post { if (!isFinishing && app.vault === v) Ui.message(this, "About this vault", text) }
                 }
             }
         }.show()
@@ -865,7 +860,7 @@ class MainActivity : Activity() {
                     val w = settings.recordFailure()
                     if (w > 0) "Wrong PIN. Wait ${w / 1000} s before the next try." else "Wrong PIN"
                 } else { settings.recordSuccess(); null }
-                app.main.post { if (s == null) toast(msg!!) else then(s) }
+                app.main.post { if (s == null) toast(msg!!) else if (app.vault != null) then(s) }
             }
         }
     }

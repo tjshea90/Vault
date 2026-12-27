@@ -1,7 +1,6 @@
 package com.tjshea.vault
 
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -367,15 +366,7 @@ class ViewerActivity : Activity() {
     // ------------------------------------------------------------ other apps
 
     private fun openWith() {
-        val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri(path), Files.mime(path.substringAfterLast('/')))
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        app.externalLaunch = true
-        try {
-            startActivity(Intent.createChooser(i, "Open with"))
-        } catch (x: ActivityNotFoundException) {
-            app.externalLaunch = false
-            toast("No other app on this tablet opens this file")
-        }
+        app.vault?.entry(path)?.let { DefaultApps.ask(this, it) }
     }
 
     private fun iconButton(icon: Int, desc: String, click: () -> Unit) = ImageButton(this).apply {

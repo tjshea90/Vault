@@ -4,7 +4,9 @@ import android.app.AlertDialog
 import android.content.Context
 import android.text.InputType
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -17,7 +19,19 @@ fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 fun Context.toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
 object Ui {
-    fun dialog(c: Context): AlertDialog.Builder = AlertDialog.Builder(c, R.style.Dialog_Vault)
+    /** Dialogs made for each screen, so that [closeDialogs] can take them off it when Vault locks. Main thread only. */
+    private val shown = java.util.WeakHashMap<AlertDialog, java.lang.ref.WeakReference<Context>>()
+
+    private class Tracked(private val c: Context) : AlertDialog.Builder(c, R.style.Dialog_Vault) {
+        override fun create(): AlertDialog = super.create().also { shown[it] = java.lang.ref.WeakReference(c) }
+    }
+
+    fun dialog(c: Context): AlertDialog.Builder = Tracked(c)
+
+    /** Closes every dialog of [c] (they show names of files, or the recovery code). Closing one answers nothing. */
+    fun closeDialogs(c: Context) {
+        for (d in shown.entries.filter { it.value.get() === c }.map { it.key }) { shown.remove(d); runCatching { d.dismiss() } }
+    }
 
     /** A one-line text box in a dialog; [ok] gets the text (trimmed). */
     fun input(
@@ -28,6 +42,9 @@ object Ui {
             setText(initial)
             this.hint = hint
             isSingleLine = true
+            // The names in the vault are not for the keyboard to learn, nor for a form-filling app to keep.
+            imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             inputType = if (pin) InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             if (selectStem) {
                 val dot = initial.lastIndexOf('.')

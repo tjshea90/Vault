@@ -76,6 +76,8 @@ class VaultApp : Application() {
         super.onCreate()
         app = this
         settings = Settings(this)
+        // Before the vault can be opened (that waits for this thread): what an app that was killed could not clean up.
+        io.execute { Traces.sweep(this); Traces.removeParts(this) }
         registerReceiver(object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) { lock() }
         }, IntentFilter(Intent.ACTION_SCREEN_OFF))
@@ -97,7 +99,11 @@ class VaultApp : Application() {
             override fun onActivityResumed(a: Activity) {}
             override fun onActivityPaused(a: Activity) {}
             override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
-            override fun onActivityDestroyed(a: Activity) {}
+            override fun onActivityDestroyed(a: Activity) {
+                // Tj closed Vault (Back, or swiped it out of the recent apps): locked at once, whatever the delay and
+                // whatever another app still reads. Android may keep the app alive for that other app.
+                if (a is MainActivity && a.isFinishing && started == 0) lock()
+            }
         })
     }
 
@@ -113,7 +119,7 @@ class VaultApp : Application() {
         }
         vault = v
         VaultProvider.notifyRoots(this)
-        io.execute { saveCache(v); Thumbs.prune(v) }
+        io.execute { saveCache(v) }
         scheduleUpkeep(v, 5_000)
     }
 
@@ -180,10 +186,18 @@ class VaultApp : Application() {
         for (j in running) j.cancelled = true
         main.removeCallbacks(lockRunnable)
         main.removeCallbacks(saveRunnable)
-        io.execute { saveCache(v) }
-        Thumbs.trim()
+        // The traces first: what is in memory right here, then (before anything else) what is not.
+        Thumbs.wipe()
+        val given = VaultProvider.closeOpened()
+        io.execute {
+            Traces.sweep(this)
+            for (u in given) runCatching { revokeUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            saveCache(v)
+        }
         VaultProvider.notifyRoots(this)
-        for (l in lockListeners) main.post(l)
+        VaultProvider.notifyLocked(this)
+        // Right now when this is the main thread, so nothing of the vault is on a screen that is shown again.
+        for (l in lockListeners) if (Looper.myLooper() == Looper.getMainLooper()) l() else main.post(l)
     }
 
     fun addChangeListener(l: () -> Unit) { changeListeners.add(l) }
@@ -200,6 +214,7 @@ class VaultApp : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) Thumbs.trim()
+        @Suppress("DEPRECATION")
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) Thumbs.trim(short = level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE)
     }
 }

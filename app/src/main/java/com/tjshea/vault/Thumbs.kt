@@ -11,34 +11,33 @@ import android.util.LruCache
 import android.widget.ImageView
 import com.tjshea.vault.core.ContentReader
 import com.tjshea.vault.core.Entry
-import com.tjshea.vault.core.Gcm
 import com.tjshea.vault.core.Vault
-import com.tjshea.vault.core.hmac
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Small pictures for images, videos and music covers. Made once in the background (about 192 px), kept on
- * the app's private disk and in a small memory cache, so scrolling back is instant. Only the newest
- * request for a view wins, so fast scrolling never shows the wrong picture.
- * The disk copies are sealed (AES-GCM, with a key made from the vault's own key), so they cannot be
- * looked at without the vault's password either; the memory copies are dropped when the vault locks.
+ * Small pictures for images, videos and music covers. Made in the background (about 192 px) while the vault is open
+ * and kept in memory only: as bitmaps for what is on the screen, and packed (JPEG, about 10 KB each) for scrolling
+ * back. They are never written to the disk, so nothing of them can be left behind, whatever ends the app; when the
+ * vault locks they are dropped at once. Only the newest request for a view wins, so fast scrolling never shows the
+ * wrong picture.
  */
 object Thumbs {
     const val SIZE = 192
     private val mem = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
+    /** Room for some 800 pictures; only as many as were looked at since the vault was opened are there. */
+    private val packed = object : LruCache<String, ByteArray>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray) = value.size
+    }
     private val none = HashSet<String>()
     private val pool = Executors.newFixedThreadPool(2) { r -> Thread(r, "thumbs").apply { priority = Thread.MIN_PRIORITY + 1 } }
     private val seq = AtomicInteger()
 
-    private fun dir(): File = File(VaultApp.app.cacheDir, "thumbs").apply { mkdirs() }
-    private const val EXT = ".t"
-    private fun fileFor(blob: String): File = File(dir(), blob + EXT)
-    private fun key(v: Vault): ByteArray = hmac(v.keys.enc, "vault-thumbs")
+    /** Keeps something of [v] only while [v] is open: a picture finished after the lock is not kept ([wipe] ran before). */
+    private fun keep(v: Vault, put: () -> Unit) = synchronized(none) { if (VaultApp.app.vault === v) put() }
 
     fun canHave(e: Entry): Boolean = !e.isDir && e.blob != null && Files.kind(e) in setOf(Kind.IMAGE, Kind.VIDEO, Kind.AUDIO)
 
@@ -70,40 +69,30 @@ object Thumbs {
         iv.setImageBitmap(b)
     }
 
-    /** The picture, from memory, disk, or made now. Runs off the main thread. */
+    /** The picture, from memory or made now. Runs off the main thread. */
     fun get(v: Vault, e: Entry): Bitmap? {
         val blob = e.blob ?: return null
         mem.get(blob)?.let { return it }
-        val f = fileFor(blob)
-        readDisk(v, blob)?.let { jpg ->
+        packed.get(blob)?.let { jpg ->
             BitmapFactory.decodeByteArray(jpg, 0, jpg.size, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 })?.let {
-                mem.put(blob, it); return it
+                keep(v) { mem.put(blob, it) }
+                return it
             }
         }
         val made = runCatching { make(v, e) }.getOrNull()
-        if (made == null) { synchronized(none) { none.add(blob) }; return null }
-        runCatching {
-            val bytes = ByteArrayOutputStream().also { made.compress(Bitmap.CompressFormat.JPEG, 82, it) }.toByteArray()
-            val tmp = File(f.parentFile, "$blob.tmp")
-            tmp.writeBytes(Gcm.sealPacked(key(v), bytes))
-            tmp.renameTo(f)
-        }
-        mem.put(blob, made)
+        if (made == null) { keep(v) { none.add(blob) }; return null }
+        val jpg = pack(made)
+        keep(v) { mem.put(blob, made); packed.put(blob, jpg) }
         return made
     }
 
-    private fun readDisk(v: Vault, blob: String): ByteArray? {
-        val f = fileFor(blob)
-        if (!f.isFile) return null
-        return runCatching { Gcm.openPacked(key(v), f.readBytes()) }.getOrElse { f.delete(); null }
-    }
+    private fun pack(b: Bitmap): ByteArray = ByteArrayOutputStream(16 * 1024).also { b.compress(Bitmap.CompressFormat.JPEG, 82, it) }.toByteArray()
 
     /** The picture as JPEG bytes, for the file-manager access (made if needed). */
     fun jpeg(v: Vault, e: Entry): ByteArray? {
         val blob = e.blob ?: return null
-        readDisk(v, blob)?.let { return it }
-        get(v, e) ?: return null
-        return readDisk(v, blob)
+        packed.get(blob)?.let { return it }
+        return get(v, e)?.let { pack(it) }
     }
 
     private fun make(v: Vault, e: Entry): Bitmap? = when (Files.kind(e)) {
@@ -179,21 +168,17 @@ object Thumbs {
         override fun close() {}
     }
 
-    /** Drops pictures of files that are gone, and the unsealed pictures 1.0.3 kept. */
-    fun prune(v: Vault) {
-        val live = HashSet<String>()
-        for (e in v.descendants("")) e.blob?.let { live.add(it) }
-        dir().listFiles()?.forEach { f -> if (!f.name.endsWith(EXT) || f.name.removeSuffix(EXT) !in live) f.delete() }
-    }
-
-    fun trim() {
+    /** Drops the bitmaps when Vault is not on the screen; the packed pictures too when Android is short of memory. */
+    fun trim(short: Boolean) {
         mem.evictAll()
+        if (short) packed.evictAll()
         synchronized(none) { none.clear() }
     }
 
-    fun clearAll() {
+    /** Forgets every picture: when the vault locks ([VaultApp.vault] is null by then, so none is added after), or when Tj asks. */
+    fun wipe() = synchronized(none) {
         mem.evictAll()
-        synchronized(none) { none.clear() }
-        dir().listFiles()?.forEach { it.delete() }
+        packed.evictAll()
+        none.clear()
     }
 }
