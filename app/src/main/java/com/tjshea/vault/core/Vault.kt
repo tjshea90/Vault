@@ -366,7 +366,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
                         Entry(b.name, h.isDir, h.path, if (h.isDir) 0 else b.length - BlobHeader.SIZE, h.modified, b.length, b.lastModified, h.iv, if (h.full) 2 else 1)
                     } else {
                         val peek = if (headRead) BlobHeader.peek(header) else null
-                        if (peek == null || peek.isDir || !peek.salt.contentEquals(salt)) { bad++; continue }
+                        if (peek == null || peek.isDir || !peek.salt.contentEquals(salt)) { if (!boxScan.damaged(b)) bad++; continue }
                         // Ours, but the name part is damaged: the content is intact, so keep it.
                         val path = c?.path ?: childPath(RECOVERED, b.name)
                         Entry(b.name, false, path, b.length - BlobHeader.SIZE, c?.modified ?: b.lastModified, b.length, b.lastModified, peek.iv, if (peek.full) 2 else 1)

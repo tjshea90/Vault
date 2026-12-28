@@ -13,5 +13,6 @@ dependencies {
 tasks.test {
     maxParallelForks = 4
     maxHeapSize = "1g"
+    for (p in listOf("vault.fuzz", "vault.fuzzFrom")) System.getProperty(p)?.let { systemProperty(p, it) }
     systemProperty("vault.fixtureDir", layout.buildDirectory.dir("fixture").get().asFile.path)
 }

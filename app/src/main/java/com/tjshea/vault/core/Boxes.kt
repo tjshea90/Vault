@@ -161,6 +161,13 @@ class Boxes internal constructor(private val v: Vault) {
             return true
         }
 
+        /** Takes a file whose first bytes say nothing any more, when one of its other two header blocks says that it is a box's. */
+        fun damaged(b: BlobInfo): Boolean {
+            if (b.length < BoxFile.HEAD) return false
+            files.add(b to (routeOf(b.name) ?: return false))
+            return true
+        }
+
         /** True for a finished file of a box under a temporary name (its header is written last): kept for when the box is opened. */
         fun temp(t: BlobInfo): Boolean {
             val start = ByteArray(8)
