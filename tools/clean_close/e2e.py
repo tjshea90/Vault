@@ -382,8 +382,8 @@ def recents_swipe(label):
     sh("input keyevent 187"); time.sleep(2.5)
     shot("recents")
     w, h = size()
-    tries = 0
-    for _ in range(8):
+    tries = swipes = 0
+    for _ in range(10):
         ns = ui()
         c = [n for n in ns if n.desc.startswith(label) and (n.b[2] - n.b[0]) > w * 0.3] or [n for n in ns if n.desc.startswith(label) or n.text == label]
         if c and not w * 0.3 < c[0].x < w * 0.7:  # at the edge (behind VLC's): brought to the middle first
@@ -396,7 +396,14 @@ def recents_swipe(label):
         elif find(r"(?i)^clear all$", ns): x, y = int(w * 0.66), int(h * 0.45)  # Android 10's list names no card; Vault's, the oldest, is beside "Clear all"
         else: sh(f"input swipe {w // 4} {h // 2} {w * 3 // 4} {h // 2} 250"); time.sleep(1.2); continue
         shot("recents-card")
-        sh(f"input swipe {x} {y} {x} {max(5, y - int(h * 0.62))} 220")
+        swipes += 1
+        up = max(5, y - int(h * 0.62))
+        if swipes <= 2: sh(f"input swipe {x} {y} {x} {up} {220 * swipes}")
+        elif swipes <= 4:  # step by step: a slow emulator drops most of a quick swipe
+            sh(f"input motionevent DOWN {x} {y}; " + "; ".join(f"input motionevent MOVE {x} {y - (y - up) * k // 6}" for k in range(1, 7)) + f"; input motionevent UP {x} {up}")
+        else:  # what the recents screen itself calls when a card is swiped out
+            t = re.search(r"\* Recent #\d+: Task\w*\{\w+ #(\d+).*?" + re.escape(PKG), sh("dumpsys activity recents"))
+            say(f"      the swipe did not take; the task is removed by its number {t and t.group(1)}: " + (sh(f"am stack remove {t.group(1)}").strip() if t else ""))
         end = time.time() + 5
         while time.time() < end:
             if PKG not in cards(): return True

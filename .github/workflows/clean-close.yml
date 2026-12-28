@@ -42,6 +42,10 @@ jobs:
       matrix:
         part: [use, vlc, kill]
         api: [29, 36]
+        exclude: # this time only what is left to repeat
+          - part: use
+          - part: kill
+          - { part: vlc, api: 29 }
         include:
           - { api: 29, arch: x86, target: default, profile: Nexus 7 }
           - { api: 36, arch: x86_64, target: google_apis, profile: pixel_6 }
