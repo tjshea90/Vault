@@ -291,7 +291,7 @@ def set_up():
         e = next(x for x in ui() if x.cls == "EditText")
         if e.text.replace("-", "") != code.replace("-", ""):  # a slow emulator drops keys
             say(f"      typed again ({len(e.text)} of {len(code)} came through)")
-            tap_node(e); sh("input keyevent 123; " ".join(["67"] * 30)); time.sleep(1); slowly(code)
+            tap_node(e); sh("input keyevent 123; input keyevent " + " ".join(["67"] * 30)); time.sleep(1); slowly(code)
     ns = ui()
     keys = {k: next(n for n in ns if n.text == k) for k in "1234"}
     ok = next(n for n in ns if n.desc == "Done")
