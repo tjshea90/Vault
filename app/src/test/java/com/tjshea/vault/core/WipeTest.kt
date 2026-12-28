@@ -46,6 +46,14 @@ class WipeTest {
         assertEquals(0, Wipe.empty(File(cache, "not there")))
     }
 
+    @Test fun onlyTheOneNameToKeep_isKept() {
+        File(cache, "oat_primary/arm64").mkdirs(); File(cache, "oat_primary/arm64/base.art").writeText("x")
+        File(cache, "thumbs/oat_primary").mkdirs(); File(cache, "thumbs/oat_primary/a.t").writeText("x")
+        assertEquals(0, Wipe.empty(cache, "oat_primary"))
+        assertEquals(setOf("oat_primary/arm64/base.art"), snapshot(cache).keys)
+        assertEquals(listOf("oat_primary"), cache.list()!!.toList())
+    }
+
     @Test fun aLinkToTheVault_isRemovedAsALink_neverFollowed() {
         val dir = tmp.newFolder("vault")
         vaultIn(dir)

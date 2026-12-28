@@ -169,7 +169,7 @@ class CleanCloseTest {
             assertEquals(made[clip], sum(ctx.contentResolver.openInputStream(VaultProvider.addressFor(cur, e0))!!))
             inst.runOnMainSync { app.lock() }
             settle()
-            assertEquals("cache after lock $round", 0, ctx.cacheDir.list()!!.size)
+            assertEquals("cache after lock $round", emptyList<String>(), ctx.cacheDir.list()!!.filter { it != "oat_primary" })
             assertFalse(File(ctx.noBackupFilesDir, "index.tmp").exists())
             for (e in cur.descendants("").filter { Thumbs.canHave(it) }) assertNull("a picture stayed in memory", Thumbs.cached(e))
             cur = reopen()

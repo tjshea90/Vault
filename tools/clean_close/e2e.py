@@ -272,8 +272,13 @@ def set_up():
     time.sleep(1)
     tap_node(next(x for x in ui() if x.cls == "EditText")); time.sleep(0.5)
     sh(f"input text {code}"); time.sleep(0.5)
-    tap("^Check$")
-    wait("Choose a PIN", 10)
+    for _ in range(4):
+        tap("^Check$")
+        if wait("Choose a PIN", 10): break
+        e = next(x for x in ui() if x.cls == "EditText")
+        if e.text.replace("-", "") != code.replace("-", ""):  # a slow emulator drops keys
+            say(f"      typed again ({len(e.text)} of {len(code)} came through)")
+            tap_node(e); sh("input keyevent 123; " + "input keyevent " + " ".join(["67"] * 30)); sh(f"input text {code}"); time.sleep(1)
     ns = ui()
     keys = {k: next(n for n in ns if n.text == k) for k in "1234"}
     ok = next(n for n in ns if n.desc == "Done")
@@ -292,7 +297,9 @@ def stored():
     return r
 
 
-def app_files(): return sh(f"cd /data/data/{PKG} && find . -type f | sort").split()
+def app_files():
+    """The app's own files, without the copy of its code that Android 14+ keeps in cache/oat_primary for a faster start."""
+    return [f for f in sh(f"cd /data/data/{PKG} && find . -type f | sort").split() if "/oat_primary/" not in f]
 
 
 SKIP = re.compile(r"^/data/(app|dalvik-cache|local/tmp|misc/apexdata)/|^/data/media/0/(Download/(cache_data|moved_out)|src)(/|$)|^/data/misc/(logd|perfetto-traces)/")
@@ -333,7 +340,9 @@ def traces(where):
     return r
 
 
-def cards(): return [m for m in re.findall(r"realActivity=\{?([\w.]+)/", sh("dumpsys activity recents")) if "launcher" not in m]
+def cards():
+    """The apps of the tasks Android remembers, newest first."""
+    return [m for m in re.findall(r"\* Recent #\d+: .*? A=(?:\d+:)?([\w.]+)", sh("dumpsys activity recents")) if "launcher" not in m]
 
 
 def recents_swipe(label):
@@ -345,7 +354,10 @@ def recents_swipe(label):
     for _ in range(6):
         ns = ui()
         c = [n for n in ns if n.desc.startswith(label) and (n.b[2] - n.b[0]) > w * 0.3] or [n for n in ns if n.desc.startswith(label) or n.text == label]
-        if c: x, y = min(max(c[0].x, 60), w - 60), c[0].y
+        if c and not w * 0.3 < c[0].x < w * 0.7:  # at the edge (behind VLC's): brought to the middle first
+            d = w // 3 if c[0].x < w // 2 else -(w // 3)
+            sh(f"input swipe {w // 2 - d // 2} {h // 2} {w // 2 + d // 2} {h // 2} 300"); time.sleep(1.5); continue
+        if c: x, y = c[0].x, c[0].y
         elif find(r"(?i)^clear all$", ns): x, y = int(w * 0.66), int(h * 0.45)  # Android 10's list names no card; Vault's, the oldest, is beside "Clear all"
         else: sh(f"input swipe {w // 4} {h // 2} {w * 3 // 4} {h // 2} 250"); time.sleep(1.2); continue
         shot("recents-card")
@@ -406,6 +418,17 @@ def got_it():
     """Android's one-time note about full screen, over the first video."""
     n = find(r"(?i)^got it$")
     if n: tap_node(n); time.sleep(1)
+
+
+def no_tips():
+    """VLC's own tips over its first video: closed (the video is paused under them)."""
+    for _ in range(12):
+        ns = ui()
+        if not find(r"(?i)player tips|player controls", ns): break
+        n = find(r"(?i)^close$", ns) or next((x for x in ns if x.b[0] < 120 and x.b[1] < 160 and x.b[2] < 260 and x.cls in ("ImageView", "ImageButton", "Button")), None) or find(r"(?i)^(next|finish|done|got it)$", ns)
+        if not n: say(f"      tips: {[str(x) for x in ns][:30]}"); break
+        tap_node(n); time.sleep(1)
+    time.sleep(1.5)
 
 
 def vlc_alone():
@@ -469,7 +492,7 @@ def prepare():
         if SDK >= 30: sh(f"appops set --uid {PKG} MANAGE_EXTERNAL_STORAGE allow")
         else: sh(f"pm grant {PKG} android.permission.READ_EXTERNAL_STORAGE; pm grant {PKG} android.permission.WRITE_EXTERNAL_STORAGE")
     allow()
-    calm()
+    calm(*((3, 200) if SDK >= 30 else ()))
 
     say("--- a vault made and filled with the released version")
     code = set_up()
@@ -539,10 +562,10 @@ def vlc():
     tap("(?i)^done$")
     sh("logcat -b all -c")
     go(f"{MARK} films"); tap(f"^{MARK} film.mp4$")
-    time.sleep(5); got_it()
+    time.sleep(5); got_it(); no_tips()
     t = top(); shot("vlc-playing-1")
     check("org.videolan.vlc" in t, f"a tap on a video opens VLC (in front: {t})")
-    check(playing()[0], f"the video plays {playing()}")
+    if not check(playing()[0], f"the video plays {playing()}"): say(sh("dumpsys media_session | grep -iE 'vlc|state=' | head -12"))
     time.sleep(20)
     check(roots() == 1 and "org.videolan.vlc" in top() and playing()[0], f"it goes on playing while Vault is in the background {playing()}")
 
@@ -595,6 +618,16 @@ def vlc():
     sh("input keyevent 187"); time.sleep(2.5); shot("recents-vlc-was-open"); sh("input keyevent 3"); time.sleep(1)
     tr = traces("after videos in a VLC that was open already")
     check(not any(tr.values()), "no file name of the vault anywhere on the device")
+    # Only looked at, with a file that is not from the vault: which tasks each way of starting VLC makes when it is open already.
+    adb("push", f"{src}/{MARK} films/{MARK} short.mkv", "/sdcard/Movies/plain.mkv")
+    for x in ("READ_EXTERNAL_STORAGE", "READ_MEDIA_VIDEO"): sh(f"pm grant org.videolan.vlc android.permission.{x} 2>/dev/null")
+    for name, flags in (("as Vault does", 0x10800000), ("in a task of its own", 0x18800000)):
+        vlc_alone(); sh("input keyevent 3"); time.sleep(1)
+        sh(f"am start -a android.intent.action.VIEW -d file:///sdcard/Movies/plain.mkv -t video/x-matroska -f 0x{flags:x} -n org.videolan.vlc/.StartActivity"); time.sleep(4)
+        say(f"VLC open already, started {name}: {top()}")
+        for l in re.findall(r"\* Recent #\d+: .*", sh("dumpsys activity recents"))[:5]: say("      " + l[:200])
+        say("      " + " | ".join(l.strip()[:150] for l in sh("dumpsys activity activities | grep -E '\\* (Hist|TaskRecord|Task\\{)'").splitlines() if "vlc" in l))
+        sh("input keyevent 3"); time.sleep(1); sh("input keyevent 187"); time.sleep(2.5); shot("recents-" + name.replace(" ", "-")); sh("input keyevent 3"); time.sleep(1)
     sh("am force-stop org.videolan.vlc")
 
 
@@ -617,7 +650,7 @@ def killed():
             o = opened(15); was_open += o; time.sleep(rnd.uniform(0, 1.0))
             if not o: shot(f"round{i}"); say(f"round {i} did not open: {[str(x) for x in ui() if x.text or x.desc][:12]}")
             sh(f"input keyevent 3; sleep {rnd.uniform(0, 0.25):.2f}; kill -9 $(pidof {PKG})")
-        time.sleep(0.3)
+        time.sleep(0.7)
     check(was_open >= 6, f"the vault opened again after the kills ({was_open} of 8 rounds)")
     out = start()
     if not check(wait("Enter your PIN", 15) is not None, "Vault comes up and asks for the PIN after the kills"): say(out); logs(r"am_|ActivityTaskManager|AndroidRuntime", 60)
@@ -636,7 +669,7 @@ def killed():
     seen = ""
     end = time.time() + 40
     while time.time() < end and not seen: seen = sh(f"ls -A {OUT}").strip()
-    sh(f"kill -9 {pid()}")
+    sh(f"kill -9 {pid()}"); time.sleep(1)  # Android needs a moment to see that it is gone; a start before that shows nothing
     half = sh(f"ls -lA {OUT}").strip()
     say(f"killed; in the destination: {half}")
     check(".vault-part-" in half, "the kill left a half-written copy (so this tests something)")

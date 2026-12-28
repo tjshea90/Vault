@@ -9,11 +9,11 @@ import java.nio.file.Files
  * holds a vault (its key file or its data folder), or has one somewhere inside, keeps that vault whole.
  */
 object Wipe {
-    /** Deletes everything inside [dir] ([dir] itself stays). Returns how many items are still there. */
-    fun empty(dir: File): Int {
+    /** Deletes everything inside [dir] but what is called [keep] ([dir] itself stays). Returns how many items could not be deleted. */
+    fun empty(dir: File, keep: String? = null): Int {
         if (isLink(dir) || holdsVault(dir)) return 0
         var left = 0
-        for (f in dir.listFiles().orEmpty()) if (!remove(f)) left++
+        for (f in dir.listFiles().orEmpty()) if (f.name != keep && !remove(f)) left++
         return left
     }
 

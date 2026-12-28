@@ -27,9 +27,15 @@ object Traces {
 
     fun newPartName(): String = ".vault-part-" + com.tjshea.vault.core.Rand.hex(6)
 
+    /**
+     * Android's own, from Android 14 on: a prepared copy of Vault's code that makes it start faster (its classes only,
+     * nothing of any file). Deleted, Android would have to make it again after each lock.
+     */
+    private const val START_IMAGE = "oat_primary"
+
     /** Empties the private cache. Call on [VaultApp.io], where the index is saved too. */
     fun sweep(c: Context) {
-        runCatching { Wipe.empty(c.cacheDir) }
+        runCatching { Wipe.empty(c.cacheDir, START_IMAGE) }
         runCatching { File(c.noBackupFilesDir, Settings.CACHE_TMP).delete() }
     }
 
