@@ -135,7 +135,7 @@ class VaultProvider : DocumentsProvider() {
 
     /** The file or folder [id] stands for, to look at or read (null: the vault itself). */
     private fun entryOf(v: Vault, id: String): Entry? {
-        if (id.startsWith(OPENED)) return opened[id]?.let { v.entry(it.path) } ?: throw FileNotFoundException("Not open any more")
+        if (id.startsWith(OPENED)) return opened[id]?.let { g -> v.entry(g.path)?.takeIf { it.box === g.box } } ?: throw FileNotFoundException("Not open any more")
         val p = plainPath(v, id)
         if (p.isEmpty()) return null
         return v.entry(p) ?: throw FileNotFoundException("Not in the vault")
@@ -229,7 +229,7 @@ class VaultProvider : DocumentsProvider() {
     }
 
     override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean =
-        runCatching { isInside(pathOf(documentId), pathOf(parentDocumentId)) && VaultApp.app.vault?.boxes?.over(pathOf(documentId)) == null }.getOrDefault(false)
+        runCatching { isInside(pathOf(documentId), pathOf(parentDocumentId)) }.getOrDefault(false)
 
     override fun getDocumentType(documentId: String): String {
         val e = entryOf(vault(), documentId) ?: return Document.MIME_TYPE_DIR

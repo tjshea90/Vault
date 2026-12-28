@@ -34,6 +34,7 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.VideoView
+import com.tjshea.vault.core.isInside
 import java.io.InputStreamReader
 import java.util.concurrent.Executors
 import kotlin.math.max
@@ -71,7 +72,9 @@ class ViewerActivity : Activity() {
 
         fun intent(c: Context, path: String, siblings: List<String>): Intent {
             val i = Intent(c, ViewerActivity::class.java)
-            if (VaultApp.app.vault?.boxes?.over(path) == null) return i.putExtra(EXTRA_PATH, path).putExtra(EXTRA_SIBLINGS, siblings.toTypedArray())
+            val boxes = VaultApp.app.vault?.boxes?.list().orEmpty()
+            // A search finds files of both kinds: one of an encrypted folder among [siblings] is enough.
+            if (boxes.none { b -> isInside(path, b.path) || siblings.any { isInside(it, b.path) } }) return i.putExtra(EXTRA_PATH, path).putExtra(EXTRA_SIBLINGS, siblings.toTypedArray())
             // Android keeps what an intent holds: of a file in an encrypted folder it gets a number only.
             val n = ++handed
             inBox[n] = path to siblings

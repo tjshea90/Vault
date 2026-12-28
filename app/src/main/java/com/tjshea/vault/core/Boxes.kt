@@ -11,9 +11,14 @@ class Box internal constructor(internal var record: BoxRecord, path: String) {
     /** Where the folder is in the vault. */
     @Volatile var path: String = path
         internal set
+    /** Where it was before it was last moved: a file finished in that moment still gives this place. */
+    internal var was: String? = null
     val name: String get() = path.substringAfterLast('/')
     @Volatile internal var keys: BoxKeys? = null
     val isOpen: Boolean get() = keys != null
+    /** It is no encrypted folder any more (emptied, or its encryption turned off): closed, but not locked. */
+    @Volatile var gone = false
+        internal set
     /** Turning the encryption off was begun and not finished. Never gone on with unasked: someone who knows the vault's code could have written this. */
     val turningOff: Boolean get() = record.state == BoxRecord.TURNING_OFF
 
@@ -32,6 +37,8 @@ class Box internal constructor(internal var record: BoxRecord, path: String) {
     internal val doubles = ArrayList<Entry>()
     /** Normal records of folders that the box has a record of too. */
     internal val oldDirs = ArrayList<Entry>()
+    /** Its own stored files that are not needed any more (the normal copy, or another record of the folder, is there) but could not be deleted. */
+    internal val stale = HashSet<String>()
     /** False when nothing under its path is stored the normal way, so that this need not be looked up again and again. */
     internal var mixed = false
     /** Files that could not be read when it was opened. */
@@ -105,6 +112,11 @@ class Boxes internal constructor(private val v: Vault) {
     private fun normalIn(box: Box): List<Entry> = if (!box.mixed) emptyList() else
         v.byPath.values.filter { it.box == null && it.blob != null && it.path != box.path && isInside(it.path, box.path) }.also { box.mixed = it.isNotEmpty() }
 
+    /** An error when what was meant for the encrypted folder [into] would now go anywhere else: that one was moved or deleted. */
+    internal fun checkStill(into: Box?, over: Box?) {
+        if (into != null && over !== into) throw IOException("The encrypted folder it was meant for was moved or deleted; nothing was stored")
+    }
+
     /** A copy of the subkeys of [box] for one piece of work; the caller wipes it. */
     internal fun take(box: Box): BoxKeys = synchronized(v.lock) { box.keys?.copy() } ?: throw BoxLockedException()
 
@@ -128,7 +140,13 @@ class Boxes internal constructor(private val v: Vault) {
      */
     internal fun place(e: Entry) {
         val b = e.box
-        if (b != null) { if (b.isOpen && isInside(e.path, b.path)) v.byPath[e.path] = e; return }
+        if (b != null) {
+            if (!b.isOpen) return
+            val was = b.was
+            val p = if (was != null && !isInside(e.path, b.path) && isInside(e.path, was)) b.path + e.path.substring(was.length) else e.path
+            if (isInside(p, b.path)) v.byPath[p] = if (p == e.path) e else e.at(p)
+            return
+        }
         val over = if (e.blob == null || all.isEmpty()) null else over(e.path)
         if (over?.isOpen == true) over.mixed = true
         if (over == null || over.isOpen) v.byPath[e.path] = e else if (over.hidden.none { it.blob == e.blob }) over.hidden.add(e)
@@ -196,7 +214,10 @@ class Boxes internal constructor(private val v: Vault) {
                 val r = newest[0].second
                 val mine = filesOf[id].orEmpty()
                 val retired = r.state == BoxRecord.RETIRED
-                if (retired && mine.isEmpty()) continue
+                if (retired && mine.isEmpty()) { // a copy that was cut off before the folder went: what it was made from is elsewhere
+                    for ((t, tid) in temps) if (tid == id) runCatching { v.store.delete(t.name) }
+                    continue
+                }
                 val b = Box(if (retired) r.with(top, BoxRecord.NORMAL, RECOVERED_BOX) else r, "")
                 b.copies = newest.filter { it.second.sameAs(r) }.map { it.first.name }
                 b.mend = !retired && (b.copies.size < BoxRecord.COPIES || rs.size > newest.size)
@@ -212,7 +233,8 @@ class Boxes internal constructor(private val v: Vault) {
                 before.firstOrNull { isInside(want, it.path) && want != it.path }?.let { want = childPath(parentOf(it.path), want.substringAfterLast('/')) }
                 var p = want
                 var n = 2
-                while (before.any { it.path == p } || fresh[p]?.isDir == false) p = v.numbered(want, n++)
+                // A normal folder that has the number already keeps it.
+                while (before.any { it.path == p } || fresh[p]?.isDir == false || (p != want && fresh.keys.any { isInside(it, p) })) p = v.numbered(want, n++)
                 b.path = p
             }
             for (b in made) {
@@ -305,16 +327,17 @@ class Boxes internal constructor(private val v: Vault) {
      * Replaces the record of [box] by [next]. [check] sees the new record as read back from the disk before it counts.
      * The records on the disk are looked at again first: another Vault object may have changed them.
      */
-    private fun replaceRecord(box: Box, next: BoxRecord, check: (BoxRecord) -> Unit = {}) {
+    private fun replaceRecord(box: Box, next: BoxRecord, stop: () -> Boolean = { false }, check: (BoxRecord) -> Unit = {}) {
         val temps = writeCopies(next)
         try {
             check(readRecord(temps[0]) ?: throw IOException("The folder's key could not be read back"))
             synchronized(v.opLock) {
                 val now = recordsOf(box.id)
                 val top = now.maxOfOrNull { it.second.generation } ?: throw IOException("The folder's key record could not be read; nothing was changed")
-                if (top != box.record.generation || now.none { it.second.generation == top && it.second.sameLock(box.record) }) {
+                if (top != box.record.generation || top + 1 != next.generation || now.none { it.second.generation == top && it.second.sameLock(box.record) }) {
                     throw IOException("The folder's key was changed meanwhile; lock Vault, open it again and try once more")
                 }
+                if (stop()) throw CancelledException()
                 val names = commit(temps)
                 box.record = next
                 box.copies = names
@@ -360,10 +383,14 @@ class Boxes internal constructor(private val v: Vault) {
     /** Makes a new, empty encrypted folder [name] in [dir], open. Slow on purpose (the password step runs twice). */
     fun create(dir: String, name: String, password: CharArray, again: CharArray, stop: () -> Boolean = { false }): Box {
         checkPassword(password)
-        if (over(dir) != null) throw IOException("An encrypted folder can't be inside another one")
+        fun fits() {
+            if (!v.isDir(dir)) throw IOException("That folder is gone")
+            if (over(dir) != null) throw IOException("An encrypted folder can't be inside another one")
+        }
+        fits()
         val path = v.reservePath(dir, name)
         try {
-            return make(path, password, again, stop)
+            return make(path, password, again, stop, ::fits)
         } finally {
             v.release(path)
         }
@@ -376,13 +403,17 @@ class Boxes internal constructor(private val v: Vault) {
     fun convert(path: String, password: CharArray, again: CharArray, stop: () -> Boolean = { false }): Box {
         checkPassword(password)
         if (path.isEmpty()) throw IOException("The whole vault can't be made an encrypted folder; pick a folder in it")
-        if (v.entry(path)?.isDir != true) throw IOException("That folder is gone")
-        if (over(path) != null) throw IOException("This folder is encrypted already, or inside an encrypted one")
-        under(path).firstOrNull()?.let { throw IOException("It holds the encrypted folder \"${it.name}\". Move that one out first.") }
-        return make(path, password, again, stop)
+        fun fits() {
+            if (v.entry(path)?.isDir != true) throw IOException("That folder is gone, or has another name now. Nothing was changed.")
+            if (over(path) != null) throw IOException("This folder is encrypted already, or inside an encrypted one")
+            under(path).firstOrNull()?.let { throw IOException("It holds the encrypted folder \"${it.name}\". Move that one out first.") }
+        }
+        fits()
+        return make(path, password, again, stop, ::fits)
     }
 
-    private fun make(path: String, password: CharArray, again: CharArray, stop: () -> Boolean): Box {
+    /** [fits] is asked again when the slow password step is over: a rename may have ended meanwhile. */
+    private fun make(path: String, password: CharArray, again: CharArray, stop: () -> Boolean, fits: () -> Unit): Box {
         val p1 = passwordBytes(password)
         val p2 = passwordBytes(again)
         var key: ByteArray? = null
@@ -394,6 +425,8 @@ class Boxes internal constructor(private val v: Vault) {
             prove(readRecord(temps[0]) ?: throw IOException("The folder's key could not be read back"), p2, k, stop)
             val box = Box(r, path)
             synchronized(v.opLock) {
+                fits()
+                if (stop()) throw CancelledException()
                 box.copies = commit(temps)
                 synchronized(v.lock) {
                     if (closed) throw CancelledException()
@@ -441,7 +474,7 @@ class Boxes internal constructor(private val v: Vault) {
             for (b in synchronized(v.lock) { unrouted }) runCatching { entryOf(box, b, h, keys, id, sure = true) }.getOrNull()?.let { names.add(it); mine.add(b) }
             finishTemps(box, names, h, keys, id)
             synchronized(v.lock) {
-                if (closed || all[box.id] !== box) throw CancelledException()
+                if (closed || all[box.id] !== box || stop()) throw CancelledException()
                 for (b in mine) box.blobs[b.name] = b
                 unrouted = unrouted - mine.toSet()
                 orphans = orphanBlobs.size + unrouted.size
@@ -489,12 +522,13 @@ class Boxes internal constructor(private val v: Vault) {
 
     /** With the lock held: puts the files of [box] ([names], paths inside it) and what was hidden under it into the index. */
     private fun enter(box: Box, names: List<Entry>) {
+        box.stale.clear()
         for (n in names.sortedBy { it.path.length }) {
             val want = childPath(box.path, n.path)
             var p = want
             var i = 2
             while (v.byPath.containsKey(p)) p = v.numbered(want, i++)
-            if (p != want && n.isDir && v.byPath[want]?.isDir == true) continue // a folder's record twice: one is enough
+            if (p != want && n.isDir && v.byPath[want]?.isDir == true) { box.stale.add(n.blob!!); continue } // a folder's record twice: one is enough
             v.byPath[p] = n.at(p)
         }
         if (box.hidden.isNotEmpty()) box.mixed = true
@@ -523,7 +557,7 @@ class Boxes internal constructor(private val v: Vault) {
         val it = v.byPath.values.iterator()
         while (it.hasNext()) {
             val e = it.next()
-            if (e.path == box.path || !isInside(e.path, box.path)) continue
+            if (e.isBox || (e.box !== box && !isInside(e.path, box.path))) continue
             if (e.box == null && e.blob != null) box.hidden.add(e)
             it.remove()
         }
@@ -537,19 +571,17 @@ class Boxes internal constructor(private val v: Vault) {
         if (open.isNotEmpty()) v.rebuildLocked()
     }
 
-    /** The names of the stored files of [box], for forgetting what is kept in memory under them. */
-    fun storedNames(box: Box): Set<String> = synchronized(v.lock) { box.blobs.keys.toSet() }
-
     /** Changes the password; false when [old] is wrong. The files are not touched: only the lock around the box's key is new. */
     fun changePassword(box: Box, old: CharArray, new: CharArray, again: CharArray, stop: () -> Boolean = { false }): Boolean {
         checkPassword(new)
         val o = passwordBytes(old); val n = passwordBytes(new); val a = passwordBytes(again)
         var key: ByteArray? = null
         try {
-            val base = box.record
+            // Both of one moment: while a folder above gets another name, the record is ahead of the path.
+            val (base, at) = synchronized(v.opLock) { box.record to box.path }
             key = base.unlock(o, stop) ?: return false
-            val next = BoxRecord.lock(base.id, base.generation + 1, box.path, key, n, stop).with(base.generation + 1, base.state)
-            replaceRecord(box, next) { prove(it, a, key, stop) }
+            val next = BoxRecord.lock(base.id, base.generation + 1, at, key, n, stop).with(base.generation + 1, base.state)
+            replaceRecord(box, next, stop) { prove(it, a, key, stop) }
             return true
         } finally {
             Arrays.fill(o, 0); Arrays.fill(n, 0); Arrays.fill(a, 0); key?.let { Arrays.fill(it, 0) }
@@ -694,11 +726,18 @@ class Boxes internal constructor(private val v: Vault) {
         for (b in boxes) if (b.turningOff || leftovers(b)) throw IOException("The encryption of \"${b.name}\" is not finished yet. Open the folder and let Vault finish first.")
     }
 
-    /** With the opLock held: the box's folder is at [path] from now on. No file is touched. */
-    internal fun relocate(box: Box, path: String): Entry {
-        replaceRecord(box, box.record.with(box.record.generation + 1, path = path))
+    /** With the opLock held: the record of [box] says that its folder is at [path]; what is shown follows with [moveTo]. No file is touched. */
+    internal fun relocate(box: Box, path: String) = replaceRecord(box, box.record.with(box.record.generation + 1, path = path))
+
+    /** With the lock held: [box] and all that is shown of it is at [path], in one step, so that nothing of it is ever seen outside it. */
+    internal fun moveTo(box: Box, path: String) {
+        val was = box.path
+        val own = v.byPath.values.filter { it.box === box }
+        for (e in own) v.byPath.remove(e.path)
+        box.was = was
         box.path = path
-        return rootEntry(box, System.currentTimeMillis())
+        v.byPath[path] = rootEntry(box, System.currentTimeMillis())
+        for (e in own) if (!e.isBox) (path + e.path.substring(was.length)).let { v.byPath[it] = e.at(it) }
     }
 
     /**
@@ -745,8 +784,8 @@ class Boxes internal constructor(private val v: Vault) {
         if (!isEmptyOnDisk(box)) return false
         replaceRecord(box, box.record.with(box.record.generation + 1, BoxRecord.RETIRED, ""))
         synchronized(v.lock) {
-            val open = box.isOpen
-            if (open) shut(box)
+            box.gone = true
+            if (box.isOpen) shut(box)
             all.remove(box.id)
             v.byPath.remove(box.path)
             for (e in box.oldDirs) if (e.path == box.path) v.byPath[e.path] = e
@@ -776,12 +815,17 @@ class Boxes internal constructor(private val v: Vault) {
             (v.byPath[old.path]?.blob == old.blob).also { if (it) { v.byPath.remove(old.path); place(new); v.rebuildSoon() } }
         }
         if (!there) { // deleted, or its folder was locked: the old one stays as it is, the new copy goes
+            // After the vault was locked another Vault object may have gone on here and removed the old copy: then the new one is the only one.
+            if (closed && runCatching { v.store.openRead(old.blob!!).close() }.isFailure) return@synchronized
             new.box?.let { drop(it, new.blob!!) } ?: v.store.delete(new.blob!!)
             return@synchronized
         }
         val gone = old.box?.let { drop(it, old.blob!!) } ?: v.store.delete(old.blob!!)
         // It could not be deleted: it is a second copy now, looked at again the next time.
-        if (!gone && old.box == null) synchronized(v.lock) { v.boxes.over(old.path)?.doubles?.add(old) }
+        if (!gone) synchronized(v.lock) {
+            if (old.box != null) old.box.stale.add(old.blob!!)
+            else over(old.path)?.let { (if (old.isDir) it.oldDirs else it.doubles).add(old) }
+        }
     }
 
     /** True when both hold the same bytes (read from the disk, both as a whole). */
@@ -808,14 +852,20 @@ class Boxes internal constructor(private val v: Vault) {
 
     /**
      * Copies left by work that was cut off. Where the two hold the same bytes, one goes: the normal one, or, when the
-     * encryption is being turned off, the encrypted one. Where they differ, both are kept, one under a numbered name.
+     * encryption is being turned off, the encrypted one. Where they differ, or one can't be read, both are kept, one under a numbered name.
      */
     private fun settleDoubles(box: Box, turningOff: Boolean, w: BoxWork, r: BoxResult) {
+        for (s in synchronized(v.lock) { box.stale.toList() }) if (drop(box, s)) synchronized(v.lock) { box.stale.remove(s) }
         for (d in synchronized(v.lock) { box.doubles.toList() }) {
             if (w.cancelled()) throw CancelledException()
             val there = v.entry(d.path)
             try {
-                val same = there != null && !there.isDir && there.blob != d.blob && sameContent(there, d, w.cancelled)
+                val same = there != null && !there.isDir && there.blob != d.blob && try {
+                    sameContent(there, d, w.cancelled)
+                } catch (e: Exception) {
+                    if (e is CancelledException || e is BoxLockedException) throw e
+                    false
+                }
                 synchronized(v.opLock) {
                     when {
                         same && turningOff && there!!.box != null -> {
@@ -845,8 +895,7 @@ class Boxes internal constructor(private val v: Vault) {
 
     /** Runs [step] for each of [list]; what fails is noted and the rest goes on. */
     private fun each(list: List<Entry>, w: BoxWork, r: BoxResult, step: (Entry) -> Unit) {
-        for (e in list) {
-            if (r.noSpace) return
+        for (e in list) { // one that does not fit does not end it: the smaller ones after it may, and each gives its room back
             if (w.cancelled()) throw CancelledException()
             if (!e.isDir) w.onFile(e.name)
             try {
@@ -870,7 +919,7 @@ class Boxes internal constructor(private val v: Vault) {
      * checked, then the normal one deleted. Can be stopped and cut off anywhere and goes on from there the next time.
      */
     fun encryptRest(box: Box, w: BoxWork = BoxWork()): BoxResult = work(box, w) { k, r ->
-        if (box.turningOff) replaceRecord(box, box.record.with(box.record.generation + 1, BoxRecord.NORMAL))
+        if (box.turningOff) state(box, BoxRecord.NORMAL)
         settleDoubles(box, false, w, r)
         val left = synchronized(v.lock) { normalIn(box) }
         each(left.filter { it.isDir }.sortedBy { it.path.length }, w, r) { e -> swap(e, write(box, k, e.path, true, null, 0, e.modified, w)) }
@@ -884,7 +933,7 @@ class Boxes internal constructor(private val v: Vault) {
      * one deleted; at the end the folder is a normal one.
      */
     fun turnOff(box: Box, w: BoxWork = BoxWork()): BoxResult = work(box, w) { _, r ->
-        if (!box.turningOff) replaceRecord(box, box.record.with(box.record.generation + 1, BoxRecord.TURNING_OFF))
+        if (!box.turningOff) state(box, BoxRecord.TURNING_OFF)
         settleDoubles(box, true, w, r)
         val left = synchronized(v.lock) { v.byPath.values.filter { it.box === box && it.blob != null } }
         val folders = synchronized(v.lock) { box.oldDirs.associateBy { it.path } }
@@ -904,6 +953,8 @@ class Boxes internal constructor(private val v: Vault) {
             } else r.failed.add("${box.name}: some of its files could not be read, so it stays an encrypted folder")
         }
     }
+
+    private fun state(box: Box, state: Int) = synchronized(v.opLock) { replaceRecord(box, box.record.with(box.record.generation + 1, state)) }
 
     private fun work(box: Box, w: BoxWork, body: (BoxKeys, BoxResult) -> Unit): BoxResult {
         val r = BoxResult()

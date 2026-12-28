@@ -233,7 +233,9 @@ class VaultApp : Application() {
     fun lockBox(v: Vault, b: com.tjshea.vault.core.Box) {
         for (j in running) if (b in j.touched) j.cancelled = true
         v.boxes.close(b)
-        Thumbs.forget(v.boxes.storedNames(b))
+        // All previews: also those made of its files before they were encrypted, or that were moved out or deleted since.
+        Thumbs.wipe()
+        ImportActivity.forgetThumbs()
         val given = VaultProvider.closeOpened(b)
         if (given.isNotEmpty()) io.execute { for (u in given) runCatching { revokeUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
     }

@@ -284,11 +284,16 @@ def write_box_file(p, box, stream, o):
             chunk = f.read(SEG - BOX_HEAD if seg == 0 else SEG)
             last = f.tell() >= size
             if chunk or seg == 0:
-                try:
-                    o.write(cipher.decrypt(stream[33:40] + struct.pack(">I?", seg, last), chunk, None))
-                except Exception:
-                    bad += 1
-                    o.write(bytes(max(0, len(chunk) - TAG)))
+                data, whole = bytes(max(0, len(chunk) - TAG)), False
+                for flag in (last, not last):  # a file cut off between two parts ends with one that was not the last
+                    try:
+                        data = cipher.decrypt(stream[33:40] + struct.pack(">I?", seg, flag), chunk, None)
+                        whole = flag == last
+                        break
+                    except Exception:
+                        pass
+                bad += not whole
+                o.write(data)
             seg += 1
             if last:
                 return bad
@@ -425,14 +430,21 @@ def tail_of(p):
     size = os.path.getsize(p)
     if size < FOOTER:
         return b""
-    with open(p, "rb") as f:
-        f.seek(size - FOOTER)
-        return f.read(FOOTER)
+    try:
+        with open(p, "rb") as f:
+            f.seek(size - FOOTER)
+            return f.read(FOOTER)
+    except OSError:
+        return b""
 
 
-def head_of(p):
-    with open(p, "rb") as f:
-        return f.read(HEADER)
+def head_of(p, n=HEADER):
+    """The first n bytes of p; nothing when they cannot be read (a bad sector), so that one bad file never stops the rest."""
+    try:
+        with open(p, "rb") as f:
+            return f.read(n)
+    except OSError:
+        return b""
 
 
 def open_key(src, code, paths, moving):
@@ -539,8 +551,7 @@ def main():
     # Encrypted folders: their key records first, then which stored file belongs to which.
     records, boxed = {}, []
     for p in list(paths):
-        with open(p, "rb") as f:
-            h = f.read(BOX_HEAD)
+        h = head_of(p, BOX_HEAD)
         if h[:8] == BOX_RECORD:
             paths.remove(p)
             try:
@@ -576,8 +587,7 @@ def main():
             pass
         for p in b.files:
             temp = os.path.basename(p).startswith(".t-")
-            with open(p, "rb") as f:
-                name, stream = box_header(f.read(BOX_HEAD), b, enc, salt)
+            name, stream = box_header(head_of(p, BOX_HEAD), b, enc, salt)
             if stream is None or (temp and name is None):
                 if temp:
                     unfinished += 1

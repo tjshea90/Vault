@@ -544,7 +544,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
         if (q.isEmpty()) return emptyList()
         val out = ArrayList<Entry>()
         synchronized(lock) {
-            for (e in byPath.values) { if (e.lowerName.contains(q) && (boxed || boxes.over(e.path) == null)) { out.add(e); if (out.size >= limit) break } }
+            for (e in byPath.values) { if (e.lowerName.contains(q) && (boxed || e.box == null && boxes.over(e.path) == null)) { out.add(e); if (out.size >= limit) break } }
             for (e in implicitDirs.values) { if (out.size < limit && e.lowerName.contains(q) && (boxed || boxes.over(e.path) == null)) out.add(e) }
         }
         return out
@@ -592,17 +592,19 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
     /**
      * Copies [input] into the vault as [name] in [dir], then reads the stored copy back and checks it
      * byte for byte (CRC32 and length) before returning. On any failure the stored copy is removed and
-     * the error is thrown, so the caller deletes the original only after this returns.
+     * the error is thrown, so the caller deletes the original only after this returns. When it is meant for the
+     * encrypted folder [into], it goes there or nowhere, also when that one was moved meanwhile.
      */
     fun importStream(
         dir: String, name: String, input: InputStream, expectedSize: Long, modified: Long,
-        progress: (Int) -> Unit = {}, cancelled: () -> Boolean = { false },
+        progress: (Int) -> Unit = {}, cancelled: () -> Boolean = { false }, into: Box? = null,
     ): Entry {
         val free = store.freeSpace()
         if (free >= 0 && expectedSize >= 0 && free < expectedSize + BlobFooter.SIZE + SPACE_MARGIN) {
             throw NoSpaceException("Not enough free space for $name")
         }
         val box = boxes.over(dir)
+        boxes.checkStill(into, box)
         if (box != null) boxes.checkReady(box)
         val path = reservePath(dir, name)
         try {
@@ -1173,8 +1175,9 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
 
     // ---------------------------------------------------------------- folders, rename, move, copy, delete
 
-    fun mkdir(dir: String, name: String): Entry {
+    fun mkdir(dir: String, name: String, into: Box? = null): Entry {
         val box = boxes.over(dir)
+        boxes.checkStill(into, box)
         if (box != null) boxes.checkReady(box)
         val path = reservePath(dir, name)
         try {
@@ -1270,14 +1273,14 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
         boxes.checkMovable(below)
         val all = if (e.isDir) descendants(e.path) + e else listOf(e)
         val moved = ArrayList<Pair<String, Entry>>()
+        val went = ArrayList<Pair<Box, String>>()
         try {
-            // An encrypted folder moves by its record alone; the files in it know their place only from it.
+            // An encrypted folder moves by its record alone; the files in it know their place only from it. Until all is
+            // written it stays where it was for everyone, and then it goes with all that is in it at once.
             for (b in below) {
                 val np = target + b.path.substring(e.path.length)
-                val inside = if (b.isOpen) all.filter { it.box === b && !it.isBox } else emptyList()
-                val was = b.path
-                moved.add(was to boxes.relocate(b, np))
-                for (x in inside) moved.add(x.path to x.at(np + x.path.substring(was.length)))
+                boxes.relocate(b, np)
+                went.add(b to np)
             }
             for (x in all) {
                 if (x.box != null) continue
@@ -1286,14 +1289,14 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
                 else moved.add(x.path to x) // implicit folder: follows its files
             }
         } finally {
-            reindex(moved)
+            synchronized(lock) { for ((b, np) in went) boxes.moveTo(b, np); reindex(moved) }
         }
     }
 
     /** Whatever was rewritten, also before an error, is where its header now says. */
     private fun reindex(moved: List<Pair<String, Entry>>) = synchronized(lock) {
         for ((old, _) in moved) byPath.remove(old)
-        for ((_, ne) in moved) if (ne.isBox) byPath[ne.path] = ne else if (ne.blob != null) boxes.place(ne)
+        for ((_, ne) in moved) if (ne.blob != null) boxes.place(ne)
         rebuildLocked()
     }
 
@@ -1325,7 +1328,11 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
     fun move(paths: List<String>, destDir: String, work: BoxWork = BoxWork()): Int {
         if (!isDir(destDir)) throw IOException("That folder is gone")
         val to = boxes.over(destDir)
-        if (to != null) boxes.checkReady(to)
+        if (to != null) {
+            boxes.checkReady(to)
+            // Looked at before the first one moves.
+            for (p in paths) boxes.under(p).firstOrNull()?.let { throw IOException("An encrypted folder can't go inside another one (\"${it.name}\")") }
+        }
         var n = 0
         try {
             for (p in paths) {
@@ -1333,7 +1340,6 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
                 if (e.parent == destDir) continue
                 if (e.isDir && isInside(destDir, e.path)) continue
                 val from = if (e.isBox) null else boxes.over(e.path)
-                if (to != null) boxes.under(e.path).firstOrNull()?.let { throw IOException("An encrypted folder can't go inside another one (\"${it.name}\")") }
                 val target = reservePath(destDir, e.name)
                 try { if (from === to) moveTree(e, target) else carry(e, target, to, true, work); n++ } finally { release(target) }
             }

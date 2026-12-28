@@ -456,12 +456,13 @@ class MainActivity : Activity() {
     }
 
     private fun newFolder() {
+        val into = shownBox
         Ui.input(this, "New folder", hint = "Folder name", okText = "Create") { name ->
             if (name.isEmpty()) return@input
             val v = app.vault ?: return@input
             val d = dir
             app.io.execute {
-                val r = runCatching { v.mkdir(d, name) }
+                val r = runCatching { v.mkdir(d, name, into) }
                 app.main.post { r.exceptionOrNull()?.let { toast(it.message ?: "Could not make the folder") }; refresh() }
             }
         }
@@ -519,7 +520,7 @@ class MainActivity : Activity() {
     /** Notes where what is about to be picked goes. */
     private fun goingTo() {
         importDir = dir
-        importBox = app.vault?.boxes?.over(dir)?.id
+        importBox = (shownBox ?: app.vault?.boxes?.over(dir))?.id // as the screen shows it: a folder above may just have got another name
     }
 
     /**
@@ -793,7 +794,7 @@ class MainActivity : Activity() {
     /** What there is to say about a job that ended. Asked for when it is shown: a folder locked by then has its files' names left out. */
     private fun saying(job: Job, error: Throwable?): List<String> {
         val lines = ArrayList<String>()
-        if (job.touched.any { !it.isOpen }) {
+        if (job.touched.any { !it.isOpen && !it.gone }) {
             if (error != null) lines.add("Something went wrong")
             if (job.cancelled) lines.add("Stopped, because the encrypted folder was locked. What was finished stays done; nothing is half-moved.")
             if (job.stoppedForSpace) lines.add("Stopped because the storage is full. Nothing was lost.")
@@ -914,11 +915,13 @@ class MainActivity : Activity() {
             job.totalItems = c.size
             job.totalBytes = if (!anew) 0 else c.sumOf { p -> v.entry(p)?.let { e -> if (e.isDir) v.descendants(e.path).sumOf { it.size } else e.size } ?: 0L }
             job.current = if (c.size == 1) c[0].substringAfterLast('/') else "${c.size} items"
+            var begun = 0
             try {
-                if (move) job.doneItems = v.move(c, target, BoxWork({ n -> job.current = n }, { n -> job.add(n) }, { job.cancelled }))
+                if (move) job.doneItems = v.move(c, target, BoxWork({ n -> job.current = n; begun++ }, { n -> job.add(n) }, { job.cancelled }))
                 else job.doneItems = v.copy(c, target, { n -> job.add(n) }, { job.cancelled })
-            } catch (e: com.tjshea.vault.core.CancelledException) {
-                job.cancelled = true
+            } catch (e: Throwable) {
+                job.doneItems = maxOf(0, begun - 1) // the files that went before the one it ended at
+                if (e is com.tjshea.vault.core.CancelledException) job.cancelled = true else throw e
             }
         }
     }
@@ -944,9 +947,12 @@ class MainActivity : Activity() {
     private fun deleteBoxesAsk(v: Vault, sel: List<Entry>, boxes: List<Box>) {
         val list = boxes.joinToString("\n") { b -> val (n, size) = v.boxes.stored(b); "• \"${b.name}\", ${if (b.isOpen) "open" else "locked"}: ${if (n == 1) "1 stored file" else "$n stored files"}, ${Files.size(size)}" }
         val others = sel.filter { e -> boxes.none { it.path == e.path } }
+        // What was not encrypted yet is a normal file and stays one (Boxes.delete), unless the folder above goes too.
+        val stay = boxes.filter { b -> sel.any { it.path == b.path } }.sumOf { v.boxes.unfinished(it) }
+        val but = if (stay == 0) "" else "\n\n${if (stay == 1) "1 file was not encrypted yet. It stays in the vault as a normal file." else "$stay files were not encrypted yet. They stay in the vault as normal files."}"
         val more = if (others.isEmpty()) "" else "\n\nAlso deleted: " + others.take(8).joinToString { "\"${it.name}\"" } + if (others.size > 8) " and ${others.size - 8} more" else ""
         Ui.confirm(this, if (boxes.size == 1) "Delete an encrypted folder?" else "Delete ${boxes.size} encrypted folders?",
-            "$list$more\n\nEverything in ${if (boxes.size == 1) "it" else "them"} is removed for good. There is no bin, and the password does not bring it back.", "Delete for good", danger = true) {
+            "$list$more\n\nEverything in ${if (boxes.size == 1) "it" else "them"} is removed for good. There is no bin, and the password does not bring it back.$but", "Delete for good", danger = true) {
             app.io.execute {
                 val r = runCatching { v.delete(sel.map { it.path }, withBoxes = true) }
                 app.main.post { r.exceptionOrNull()?.let { toast(it.message ?: "Could not delete") }; refresh() }
@@ -970,7 +976,7 @@ class MainActivity : Activity() {
         val sb = StringBuilder()
         sb.append("Where: ").append(if (e.parent.isEmpty()) "Vault" else "Vault/${e.parent}").append('\n')
         val box = v.boxes.over(e.path)
-        if (box != null) sb.append(if (e.isBox) "Encrypted folder with a password of its own, ${if (box.isOpen) "open" else "locked"}\n" else "Encrypted, in \"${box.name}\"\n")
+        if (box != null) sb.append(if (e.isBox) "Encrypted folder with a password of its own, ${if (box.isOpen) "open" else "locked"}\n" else if (e.box == null) "Not encrypted yet, in \"${box.name}\"\n" else "Encrypted, in \"${box.name}\"\n")
         if (e.isBox && !box!!.isOpen) {
             val (n, size) = v.boxes.stored(box)
             sb.append("Holds: ${if (n == 1) "1 stored file or folder" else "$n stored files and folders"}\nSize: ${Files.size(size)}\n")

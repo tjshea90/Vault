@@ -182,12 +182,6 @@ object Thumbs {
     }
 
     /** Forgets the pictures of these stored files: their encrypted folder was locked. */
-    fun forget(blobs: Set<String>) = synchronized(none) {
-        for (k in mem.snapshot().keys) if (k in blobs) mem.remove(k)
-        for (k in packed.snapshot().keys) if (k in blobs) packed.remove(k)
-        none.removeAll(blobs)
-    }
-
     /** Forgets every picture: when the vault locks ([VaultApp.vault] is null by then, so none is added after), or when Tj asks. */
     fun wipe() = synchronized(none) {
         mem.evictAll()

@@ -1,6 +1,7 @@
 package com.tjshea.vault
 
 import android.app.AlertDialog
+import android.graphics.Rect
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
@@ -9,6 +10,7 @@ import android.text.method.PasswordTransformationMethod
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -30,6 +32,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class EncryptedFolders(private val a: MainActivity) {
     private val app get() = VaultApp.app
+    /** A password window is open. */
+    private var asking = false
 
     companion object {
         private const val WARNING = "If you forget this password, the files are gone: nobody can reset it, and Vault's recovery code does not help. " +
@@ -95,7 +99,7 @@ class EncryptedFolders(private val a: MainActivity) {
                     "• If you forget the password, the files are gone. Nobody can reset it, and Vault's recovery code does not help.\n\n" +
                     "• A short password can be guessed by someone who has a copy of this tablet's storage. Use a long one, for example four or five random words, not a PIN.\n\n" +
                     "• Keep a copy of important files somewhere else first.\n\n" +
-                    "• Without the password it still shows that the folder is there, what it is called, how many files it has and how big each is.\n\n" +
+                    "• Without the password it still shows that the folder is there, what it is called, how many files it has and how big each is. Its files can also be deleted without it.\n\n" +
                     "• Files that were on the tablet before can leave traces on the storage chip until that space is used again, above all on an SD card.",
             )
             .setPositiveButton("Go on") { _, _ -> app.settings.toldAboutEncryption = true; then() }
@@ -132,7 +136,7 @@ class EncryptedFolders(private val a: MainActivity) {
 
     fun changePassword(b: Box) {
         val v = app.vault ?: return
-        ask("New password for \"${b.name}\"", "$WARNING\n\nA copy of the vault folder made before the change can still be opened with the old password.",
+        ask("New password for \"${b.name}\"", "$WARNING\n\nWhoever has a copy of the vault folder from before the change can still use the old password, also for files added later. If someone may know the old one, make a new encrypted folder and move the files into it.",
             listOf("Present password", "New password", "The new password again"), "Change", newPassword = true,
             work = { p, stop -> if (v.boxes.changePassword(b, p[0], p[1], p[2], stop)) null else "That is not the present password" }) {
             a.toast("Password changed")
@@ -162,7 +166,8 @@ class EncryptedFolders(private val a: MainActivity) {
             job.doneItems = r.done + r.failed.size
             if (r.noSpace) job.stoppedForSpace = true
             if (r.cancelled) job.cancelled = true
-            if (!r.finished) job.notes.add("This folder is not finished. Nothing is lost: what was not done yet is still there as it was. Vault goes on with it the next time you open the folder.")
+            if (!r.finished) job.notes.add("This folder is not finished. Nothing is lost: what was not done yet is still there as it was. " +
+                if (b.turningOff) "Vault asks how to go on the next time you open the folder." else "Vault goes on with it the next time you open the folder.")
         }
     }
 
@@ -177,12 +182,12 @@ class EncryptedFolders(private val a: MainActivity) {
         work: (List<CharArray>, () -> Boolean) -> String?, done: () -> Unit,
     ) {
         val v = app.vault ?: return
+        if (asking) { declined(); return } // tapped twice: one window is enough
         val ended = AtomicBoolean()
         fun text(s: String?, color: Int = R.color.text2) = TextView(a).apply { this.text = s; textSize = 14f; setTextColor(a.getColor(color)) }
         val fields = hints.map { h ->
             EditText(a).apply {
                 hint = h
-                contentDescription = h
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 isSingleLine = true
                 transformationMethod = PasswordTransformationMethod.getInstance()
@@ -207,17 +212,25 @@ class EncryptedFolders(private val a: MainActivity) {
             setPadding(a.dp(24), a.dp(8), a.dp(24), 0)
             if (lead != null) addView(text(lead))
             for (f in fields) addView(f, LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(6) })
+            addView(say) // right under the last line: seen above the keyboard too
             if (newPassword) addView(how)
             addView(show)
-            addView(say)
         }
+        fun tell(s: String) {
+            say.text = s
+            say.visibility = if (s.isEmpty()) View.GONE else View.VISIBLE
+            say.post { say.requestRectangleOnScreen(Rect(0, 0, say.width, say.height), true) }
+        }
+        tell("")
         val d = Ui.dialog(a).setTitle(title).setView(ScrollView(a).apply { addView(col) })
             .setPositiveButton(ok, null).setNegativeButton("Cancel", null).create()
         d.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         d.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         d.setCanceledOnTouchOutside(false)
         var worked = false
+        var working = false
         d.setOnDismissListener {
+            asking = false
             ended.set(true)
             for (f in fields) f.text.clear()
             if (!worked && app.vault === v) declined()
@@ -229,21 +242,23 @@ class EncryptedFolders(private val a: MainActivity) {
             override fun afterTextChanged(s: Editable) { how.text = strength(chars(fields[first])) }
         })
         fun busy(on: Boolean) {
+            working = on
             for (f in fields) f.isEnabled = !on
             show.isEnabled = !on
             d.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = !on
             say.setTextColor(a.getColor(if (on) R.color.text2 else R.color.danger))
         }
         fun go() {
-            if (fields.any { it.length() == 0 }) { say.text = if (fields.size == 1) "Type the password" else "Fill in every line"; return }
+            if (working || ended.get()) return // the keyboard's "Done" pressed twice
+            if (fields.any { it.length() == 0 }) { tell(if (fields.size == 1) "Type the password" else "Fill in every line"); return }
             val typed = fields.map { chars(it) }
             fun wipe() { for (t in typed) Arrays.fill(t, '\u0000') }
             if (newPassword) {
                 val bad = Boxes.passwordProblem(typed[first]) ?: if (!typed[first].contentEquals(typed[first + 1])) "The two passwords are not the same" else null
-                if (bad != null) { say.text = bad; wipe(); return }
+                if (bad != null) { tell(bad); wipe(); return }
             }
             busy(true)
-            say.text = "One moment. This is slow on purpose, so that nobody can try many passwords."
+            tell("One moment. This is slow on purpose, so that nobody can try many passwords.")
             app.slow.execute {
                 val stop = { ended.get() || app.vault !== v }
                 val answer: String? = try {
@@ -258,16 +273,22 @@ class EncryptedFolders(private val a: MainActivity) {
                     wipe()
                 }
                 app.main.post {
-                    if (ended.get() || app.vault !== v) return@post
+                    if (ended.get() || app.vault !== v || a.isDestroyed) return@post
                     if (answer == null) { worked = true; d.dismiss(); done(); return@post }
                     busy(false)
-                    say.text = answer
-                    if (!newPassword) { fields[0].selectAll(); fields[0].requestFocus() }
+                    tell(answer)
+                    if (!newPassword) fields[0].let { f ->
+                        // Wrong: typed anew. One that is shown can be put right instead. The keyboard went away meanwhile.
+                        if (!show.isChecked) f.text.clear() else f.setSelection(f.length())
+                        f.requestFocus()
+                        a.getSystemService(InputMethodManager::class.java).showSoftInput(f, 0)
+                    }
                 }
             }
         }
         fields.last().setOnEditorActionListener { _, _, _ -> go(); true }
         d.show()
+        asking = true
         d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { go() }
         fields[0].requestFocus()
     }

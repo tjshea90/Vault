@@ -384,7 +384,7 @@ class VaultTest {
         }
         try { v.importStream("", "x", breaking, 400_000, 0); fail() } catch (_: IOException) {}
         try { v.importStream("", "y", ByteArrayInputStream(data(10)), 11, 0); fail("short copy accepted") } catch (_: IOException) {}
-        try { v.importStream("", "z", ByteArrayInputStream(data(10)), 10, 0) { true }.let { } } catch (_: IOException) {}
+        try { v.importStream("", "z", ByteArrayInputStream(data(10)), 10, 0, cancelled = { true }) } catch (_: IOException) {}
         val cancelled = runCatching { v.importStream("", "c", ByteArrayInputStream(data(10)), 10, 0, cancelled = { true }) }
         assertTrue(cancelled.exceptionOrNull() is CancelledException)
         assertEquals(listOf<String>(), dir.list()!!.filter { !it.startsWith(".") })
