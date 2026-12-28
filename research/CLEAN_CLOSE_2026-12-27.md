@@ -85,22 +85,22 @@ No way found to lose, cut or hide a stored file or an original. Six smaller poin
 - [x] Code: Wipe, Traces, Thumbs in memory, opaque addresses, dialogs, lock on close
 - [x] Code: default apps
 - [x] Type check and JVM tests here
-- [ ] Device tests (CleanCloseTest) and a shell test with real swipes, kills, restart, VLC, update over 1.1.1
-- [ ] Before and after: start, open, memory
-- [x] Independent review; check each finding in the code; fixed (above)
+- [x] Device tests (CleanCloseTest) and a shell test with real swipes, kills, restart, VLC, update over 1.1.1
+- [x] Before and after: start, open, memory
+- [x] Two independent reviews; each finding checked in the code; fixed (above)
 - [ ] README, CHECKPOINT, HANDOFF; merge to main; tag v1.2.0; check the release
 
 ## Results (final code; made-up files; emulators, not Tj's devices)
-Device tests (Android 10 emulator, CI run 52205422534): all pass (OnDevice 5, SafStore 5, TapToOpen 4, CleanClose 18, FileStore 5, DataSafety 7,
+Device tests (Android 10 emulator, CI run 52211508259): all pass (OnDevice 5, SafStore 5, TapToOpen 4, CleanClose 19, FileStore 5, DataSafety 7,
 Screenshot 1). JVM tests: all pass. Recovery with the computer tool, also with a damaged key file: byte for byte.
 
-End to end (`tools/clean_close/e2e.py`, release APKs, 240 files, 347 MB, runs 52205424256 and later):
+End to end (`tools/clean_close/e2e.py`, release APKs, 240 files, 347 MB, runs 52205424256, 52208882359, 52211509626):
 - Update 1.1.1 -> new, same PIN: no stored byte changed; the old preview pictures are gone before the PIN is typed. Android 10 and 16.
 - 1.1.1 left: 14 sealed previews, the real name of an opened file in the log and with the player. New version: nothing in any file of the
   device (all of /data searched as root, 8 and 16 bit text), in the log, the recent tasks or the permissions Android holds.
 - A real swipe in the recent apps while VLC plays: locked 0.3 s after it (Android 10), 0.2 s (Android 16); VLC can read no more; the next start asks
   for the PIN.
-- 17 kills at random moments, a move out killed half-way, a restart: no stored byte changed; the half copy is gone at the next start; all
+- 16 kills at random moments, a move out killed in its first moment and half-way, a restart: no stored byte changed; the half copy is gone at the next start; all
   240 files come back byte for byte on a computer with only the recovery code.
 - VLC already open: the same film from Vault played 6 of 6 times, as with 1.1.1 (6 of 6), and VLC has no card with the film's picture any more.
 
