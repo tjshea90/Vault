@@ -431,23 +431,36 @@ class CleanCloseTest {
         for ((n, x) in mapOf("a.vob" to "vob", "a.JPG" to "jpg", "a.nfo" to "nfo", "a.b c" to "", "noending" to "", "a.docx" to "docx", "a.ovpn" to "ovpn", "a.kdbx" to "kdbx", "a.ass" to "ass", "a.secretword" to "")) assertEquals(x, Files.knownExt(n))
     }
 
-    /** Tj types the PIN and leaves before the vault is open: it does not stay open behind their back. */
-    @Test fun leavingWhileItOpens_locksItAgain() {
+    /** A vault that opening with the PIN really reaches (the other tests' vault is only a folder of this app). Locked. */
+    private fun realVault(): File {
+        val base = TestTreeProvider.base(ctx).apply { deleteRecursively(); mkdirs() }
+        File(base, "V").mkdirs()
+        val tree = DocumentsContract.buildTreeDocumentUri(TestTreeProvider.AUTHORITY, "${TestTreeProvider.ROOT_ID}/V")
+        val vv = Vault.create(SafBlobStore(ctx.contentResolver, tree), code)
         inst.runOnMainSync { app.lock() }
         settle()
+        app.settings.clearCache()
+        app.settings.treeUri = tree
+        app.settings.setPin("1234", Settings.Secrets(code, vv.keys))
+        return base
+    }
+
+    /** Tj types the PIN and leaves before the vault is open: it does not stay open behind their back. */
+    @Test fun leavingWhileItOpens_locksItAgain() {
+        val base = realVault()
         assertFalse(app.onScreen)
         val said = java.util.concurrent.LinkedBlockingQueue<String>()
         inst.runOnMainSync { Unlock.withPin("1234") { said.add(it ?: "open") } }
-        assertNotNull(said.poll(20, TimeUnit.SECONDS))
+        assertEquals("Vault was left while it was opening. Type your PIN again.", said.poll(20, TimeUnit.SECONDS))
         settle()
         assertNull(app.vault)
+        base.deleteRecursively()
     }
 
     /** The same when Tj is back before it is open (the screen off and on again): the PIN is asked for again. */
     @Test fun beingAwayWhileItOpens_locksItAgain_alsoWhenTjIsBack() {
+        val base = realVault()
         startMain()
-        inst.runOnMainSync { app.lock() }
-        settle()
         val hold = java.util.concurrent.CountDownLatch(1)
         val said = java.util.concurrent.LinkedBlockingQueue<String>()
         app.io.execute { hold.await() }
@@ -455,13 +468,16 @@ class CleanCloseTest {
         inst.runOnMainSync { app.lock() } // what the screen going off does
         assertTrue(app.onScreen)
         hold.countDown()
-        assertNotEquals("open", said.poll(20, TimeUnit.SECONDS))
+        assertEquals("Vault was left while it was opening. Type your PIN again.", said.poll(20, TimeUnit.SECONDS))
         settle()
         assertNull(app.vault)
         // And without being away it opens.
         inst.runOnMainSync { Unlock.withPin("1234") { said.add(it ?: "open") } }
         assertEquals("open", said.poll(20, TimeUnit.SECONDS))
         assertNotNull(app.vault)
+        inst.runOnMainSync { app.lock() }
+        settle()
+        base.deleteRecursively()
     }
 
     /** Back pressed while a PDF is still being opened. */
