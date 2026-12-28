@@ -2,7 +2,7 @@ name: Clean close, end to end
 
 # Real release APKs on emulators, with VLC: a vault made by the released version is used, updated, opened in VLC, swiped
 # away, killed and restarted; every stored byte must stay, and no file name may be left on the device
-# (tools/clean_close/e2e.py). By hand (Run workflow), or on a push to a claude/ branch that changes these two files.
+# (tools/clean_close/e2e.py). Part "boxes": encrypted folders, updated from 1.2.0. By hand (Run workflow), or on a push to a claude/ branch that changes these two files.
 on:
   workflow_dispatch:
   push:
@@ -31,6 +31,7 @@ jobs:
           ./gradlew --no-daemon assembleRelease -PversionCode=999 -PversionName=0.0.0-test
           mkdir -p work && cp app/build/outputs/apk/release/app-release.apk work/new.apk
           gh release download v1.1.1 -p '*.apk' -O work/old.apk
+          gh release download v1.2.0 -p '*.apk' -O work/old120.apk
       - uses: actions/upload-artifact@v4
         with: { name: apks, path: work/, retention-days: 3 }
   e2e:
@@ -40,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [use, vlc, kill]
+        part: [use, vlc, kill, boxes]
         api: [29, 36]
         include:
           - { api: 29, arch: x86, target: default, profile: Nexus 7 }
@@ -74,7 +75,7 @@ jobs:
           disk-size: 4500M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: python3 tools/clean_close/e2e.py work/old.apk work/new.apk work/vlc.apk work ${{ matrix.part }}
+          script: python3 tools/clean_close/e2e.py work/${{ matrix.part == 'boxes' && 'old120' || 'old' }}.apk work/new.apk work/vlc.apk work ${{ matrix.part }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

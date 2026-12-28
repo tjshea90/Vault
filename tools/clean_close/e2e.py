@@ -8,7 +8,9 @@ the device outside the vault? Every made-up name and text holds the word MARK, s
   e2e.py OLD.apk NEW.apk VLC.apk WORKDIR [PART]
 
 PART: use (what the old and the new version leave, the update, speed), vlc (default app, swipes, screen off, VLC open
-already), kill (kills at random moments, moves cut off, restart, everything out again with the code). None: all three.
+already), kill (kills at random moments, moves cut off, restart, everything out again with the code), boxes (encrypted
+folders: OLD.apk is the version before them; the update, speed, encrypting with kills in the middle, a film from one in
+VLC, what is left on the device, everything out again with the code and the password). None: all but boxes.
 """
 import io, os, random, re, subprocess, sys, tarfile, time, zipfile
 import xml.etree.ElementTree as ET
@@ -785,8 +787,177 @@ def killed():
     check(d.returncode == 0, f"all {len(want)} files come back byte for byte {d.stdout[:400]}")
 
 
+# ------------------------------------------------------------ encrypted folders
+
+BOX = "quokkaletter"  # in the names and contents of what goes into the encrypted folder, and nowhere else
+PASSWORD = "four.random.words.here"
+
+
+def make_box_files(d):
+    """What goes into the encrypted folder "Papers"."""
+    rnd = random.Random(11)
+    p = f"{d}/Papers"
+    os.makedirs(f"{p}/{BOX} deep/{BOX} deeper", exist_ok=True)
+    def w(n, b):
+        with open(f"{p}/{n}", "wb") as f: f.write(b)
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=90", "-f", "lavfi", "-i", "sine=frequency=300:duration=90", "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "6M", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", f"{p}/{BOX} film.mp4"], check=True)
+    for i in range(12):
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"color=c=0x{rnd.randrange(1 << 24):06x}:size=2000x1500:duration=1", "-vf", "noise=alls=20:allf=t", "-frames:v", "1", f"{p}/{BOX} {i:02d}.jpg"], check=True)
+    w(f"{BOX} notes.txt", (f"{BOX} text line\n" * 300).encode())
+    for n in (0, 1, 53231, 53232, 53233, 53232 + 65520, 1_000_000): w(f"{BOX} deep/{BOX} {n}.bin", (BOX.encode() * (n // len(BOX) + 1))[:n])
+    for i in range(40): w(f"{BOX} deep/{BOX} deeper/{BOX} {i}.dat", rnd.randbytes(rnd.randrange(1, 90_000)))
+
+
+def lines(): return [n for n in ui() if n.cls == "EditText"]
+
+
+def give_password(button, *words):
+    """Types the passwords into the open window and presses its button."""
+    for _ in range(20):
+        f = lines()
+        if len(f) == len(words): break
+        time.sleep(0.5)
+    if len(f) != len(words): shot("nopassword"); raise Lost(f"no window with {len(words)} lines; {[str(x) for x in ui() if x.text or x.desc][:30]}")
+    for n, w in zip(f, words):
+        tap_node(n); time.sleep(0.4); sh("input keyevent 123; input keyevent " + " ".join(["67"] * 30)); slowly(w)
+    n = find(f"(?i)^{button}$")
+    if not n: sh("input keyevent 4"); n = wait(f"(?i)^{button}$", 5)
+    tap_node(n)
+
+
+def running(): return find(r"^(Encrypting|Turning encryption off)")
+
+
+def raw_marks(what):
+    """Is any name or content of the encrypted folder readable in the vault's folder, as it lies on the disk?"""
+    hit = sh(f"grep -rl {BOX} {VAULT} 2>/dev/null; find {VAULT} -iname '*{BOX}*'").split()
+    wide = "".join(f"\\x{b:02x}" for b in BOX.encode("utf-16-le"))
+    hit += sh(f"cd {VAULT} && grep -rlP '{wide}' . 2>/dev/null").split()
+    return check(not hit, f"{what}: no name or content of the encrypted folder readable in the vault folder {hit[:4]}")
+
+
+def boxes():
+    global MARK, before
+    say("--- as fast as before for everything outside (compare the two lines in the notes)")
+    measure("the new version, nothing encrypted")
+    say("--- a folder with papers comes in the normal way")
+    box_src = f"{WORK}/box"
+    if not os.path.isdir(box_src): make_box_files(box_src)
+    papers = {os.path.relpath(os.path.join(r, f), box_src) for r, _, fs in os.walk(box_src) for f in fs}
+    adb("push", box_src + "/.", "/sdcard/src2", timeout=300)
+    sh(f"cd /sdcard/src2 && find . -type f -exec touch -d '2026-01-06 10:00:00' {{}} + ; mv /sdcard/src2/Papers {VAULT}/; rm -rf /sdcard/src2")
+    outside = dict(before)
+    start(); pin(); opened()
+    end = time.time() + 120
+    while time.time() < end and sh(f"find {VAULT} -iname '*{BOX}*' | head -1").strip(): time.sleep(2)
+    check(not sh(f"find {VAULT} -iname '*{BOX}*' | head -1").strip(), f"{len(papers)} papers taken in")
+    time.sleep(2)
+    sh("logcat -b all -c")
+
+    say("--- the folder is encrypted, and Vault is killed again and again in the middle of it")
+    up_to("Papers"); long_press(find("^Papers$")); time.sleep(1); menu("Encrypt with a password…"); time.sleep(1)
+    shot("before-the-first"); tap("(?i)^go on$"); time.sleep(1)
+    give_password("encrypt", PASSWORD, PASSWORD)
+    rnd = random.Random(5)
+    t = time.time()
+    while time.time() - t < 60 and not running(): time.sleep(0.2)
+    shot("encrypting"); say(f"      the work was seen {time.time() - t:.1f} s after the button")
+    sh(f"kill -9 $(pidof {PKG})"); time.sleep(1.2)
+    kills = 1
+    for i in range(6):
+        now = stored()
+        if not check(all(now.get(p) == h for p, h in outside.items()), f"kill {i}: every file outside is the same"): break
+        start(); pin(); opened(); time.sleep(1)
+        up_to("Papers")
+        row = [n.text for n in ui() if "ncrypted" in n.text or "Not finished" in n.text]
+        say(f"      after the kill: {row}")
+        tap("^Papers$")
+        # The next kill comes from the device itself, a moment after the first file is being written again.
+        killer = None if i == 5 else subprocess.Popen(["adb", "shell", f"i=0; while ! ls -A {VAULT}/.data | grep -q '^.t-' && [ $i -lt 1500 ]; do i=$((i+1)); sleep 0.02; done; sleep {rnd.uniform(0, 0.5):.2f}; [ $i -lt 1500 ] && kill -9 $(pidof {PKG}) && echo killed"], stdout=subprocess.PIPE, text=True)
+        give_password("open", PASSWORD)
+        if not killer: break
+        hit = "killed" in killer.communicate(timeout=120)[0]; time.sleep(1.2)
+        say(f"      killed again: {hit}")
+        if not hit: break  # it was finished before
+        kills += 1
+    end = time.time() + 300
+    while time.time() < end and running(): time.sleep(1)
+    check(kills >= 2, f"killed {kills} times while it was encrypting")
+    n = wait("(?i)^ok$", 2)
+    if n: shot("report"); say(f"      it said: {[x.text for x in ui() if x.text][:8]}"); tap_node(n)
+    time.sleep(1)
+    check(find(f"^{BOX} film.mp4$") is not None, "the folder is open and shows its files")
+    shot("open-folder")
+    sh("input keyevent 4"); time.sleep(1)
+    row = [n.text for n in ui() if "ncrypted" in n.text or "Not finished" in n.text]
+    check(any("open" in r for r in row), f"its row says so {row}")
+    now = stored()
+    check(all(now.get(p) == h for p, h in outside.items()), "every file outside is the same, byte for byte")
+    raw_marks("encrypted")
+
+    say("--- a film from it in VLC, and then the lock")
+    menu("Settings"); tap("^Default apps$"); time.sleep(1.5); tap("^Videos$"); time.sleep(1.5); tap("^VLC$"); time.sleep(1.5); tap("(?i)^done$")
+    go("Papers"); time.sleep(4); shot("papers")
+    tap(f"^{BOX} film.mp4$"); time.sleep(5); got_it(); no_tips()
+    end = time.time() + 15
+    while time.time() < end and not playing()[0]: time.sleep(0.5)
+    a = playing(); time.sleep(10); b = playing(); shot("film-from-an-encrypted-folder")
+    check(a[0] and b[0] and "org.videolan.vlc" in top(), f"VLC plays it on and on {a} {b}")
+    sh("input keyevent 3"); time.sleep(1); start(); time.sleep(1.5); leave()
+    sh("input keyevent 223"); time.sleep(1.5); check(roots() == 0, "the screen turned off locks it")
+    sh("input keyevent 224; input keyevent 82; wm dismiss-keyguard"); time.sleep(1)
+    sh("am force-stop org.videolan.vlc")
+    keep, MARK = MARK, BOX
+    tr = traces("of the encrypted folder's files, after the lock")
+    MARK = keep
+    check(not any(tr.values()), "no name of the encrypted folder's files anywhere on the device")
+
+    say("--- opened with the PIN: the folder is there, locked; a wrong password; the right one")
+    unlock()
+    up_to("Papers")
+    ns = ui(); check(not any(BOX in n.text for n in ns) and any(n.text == "Encrypted, locked" for n in ns), "locked, with nothing of it shown")
+    tap("^Papers$"); give_password("open", "not.the.password")
+    check(wait("not its password", 40) is not None, "a wrong password is refused")
+    give_password("open", PASSWORD); t = time.time()
+    check(wait(f"^{BOX} film.mp4$", 40) is not None, f"the right one opens it (seen {time.time() - t:.1f} s after the button; reading the screen takes most of a second itself)")
+    m = re.search(r"TOTAL(?: PSS)?:?\s+(\d+)", sh(f"dumpsys meminfo {PKG}")); mem = int(m.group(1)) // 1024 if m else -1
+    c = cpu(); time.sleep(20); line = f"an encrypted folder open: memory {mem} MB, processor time in 20 s of doing nothing {(cpu() - c) * 10} ms"
+    say(line); notes.append(line)
+    menu("Lock this folder"); time.sleep(1)
+    ns = ui(); check(not any(BOX in n.text for n in ns) and any(n.text == "Encrypted, locked" for n in ns), "Lock this folder locks it and leaves it")
+    leave()
+    sh("input keyevent 3"); time.sleep(1)
+    unchanged_outside = stored()
+    check(all(unchanged_outside.get(p) == h for p, h in outside.items()), "every file outside is still the same, byte for byte")
+    measure("the new version, with a locked encrypted folder in the vault")
+
+    say("--- everything taken out on a computer, with the recovery code and the password")
+    subprocess.run(["rm", "-rf", f"{WORK}/pulled", f"{WORK}/restored", f"{WORK}/restored2", f"{WORK}/all"])
+    adb("pull", VAULT, f"{WORK}/pulled", timeout=300)
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(f"{WORK}/passwords.txt", "w") as f: f.write(PASSWORD + "\n")
+    tool = [sys.executable, f"{here}/../recover_vault.py", f"{WORK}/pulled", code]
+    r = subprocess.run(tool + [f"{WORK}/restored2"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    say(r.stdout.strip()[-500:])
+    check(r.returncode == 2 and "NOT OPENED" in r.stdout and not os.path.exists(f"{WORK}/restored2/Papers") and subprocess.run(["diff", "-r", src, f"{WORK}/restored2"]).returncode == 0, "with the code alone: all the rest, and it names the folder it can't open")
+    r = subprocess.run(tool + [f"{WORK}/restored", "--passwords", f"{WORK}/passwords.txt"], capture_output=True, text=True)
+    say(r.stdout.strip()[-300:] + r.stderr.strip()[-300:])
+    subprocess.run(f"mkdir '{WORK}/all' && cp -r '{src}/.' '{WORK}/all' && cp -r '{box_src}/.' '{WORK}/all'", shell=True, check=True)
+    d = subprocess.run(["diff", "-r", f"{WORK}/all", f"{WORK}/restored"], capture_output=True, text=True)
+    check(r.returncode == 0 and d.returncode == 0, f"with the password too: all {len(want) + len(papers)} files come back byte for byte {d.stdout[:400]}")
+
+
 def main():
     prepare()
+    if PART == "boxes":
+        start(); pin(); opened(); time.sleep(1); sh("input keyevent 3"); time.sleep(1)
+        measure("the version before")
+        unchanged("nothing changed by that")
+        updated()
+        boxes()
+        crash = [l for l in adb("logcat", "-b", "crash", "-d").splitlines() if PKG in l]
+        check(not crash, f"no crash {crash[:3]}")
+        return
     if PART in ("", "use"): used()
     updated()
     if PART in ("", "use"): measure("new")
