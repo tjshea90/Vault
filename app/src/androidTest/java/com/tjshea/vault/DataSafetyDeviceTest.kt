@@ -25,7 +25,7 @@ import kotlin.random.Random
 @RunWith(AndroidJUnit4::class)
 class DataSafetyDeviceTest {
     private val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-    private val dir = File(ctx.cacheDir, "safety-vault")
+    private val dir = File(ctx.filesDir, "safety-vault")
     private val base = TestTreeProvider.base(ctx)
 
     @After fun tearDown() {

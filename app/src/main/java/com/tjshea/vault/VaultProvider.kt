@@ -23,7 +23,6 @@ import com.tjshea.vault.core.Entry
 import com.tjshea.vault.core.Vault
 import com.tjshea.vault.core.isInside
 import java.io.FileNotFoundException
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Lets other apps reach the vault like a storage place, only while it is unlocked:
@@ -31,15 +30,17 @@ import java.util.concurrent.atomic.AtomicInteger
  *    nothing is ever written out unscrambled);
  *  - the system file picker and the Files app show a "Vault" place while it is unlocked, so files can be
  *    saved into it or opened from it in any app. When locked it disappears.
- * Document ids are "d:" + the path inside the vault.
+ * Document ids are "d:" + the path inside the vault, or, for a file Vault itself opens in another app, "o:" + a code
+ * that says nothing about the file ([addressFor]).
  */
 class VaultProvider : DocumentsProvider() {
     companion object {
         const val AUTHORITY = "com.tjshea.vault.documents"
         private const val ROOT = "vault"
         private const val PREFIX = "d:"
-        /** Players and viewers reading right now; the app does not lock while they read. */
-        val openReads = AtomicInteger()
+        private val reading: MutableSet<ReadCallback> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        /** Players and viewers reading the open vault right now; the app does not lock while they read. */
+        fun openReads(): Int { val v = VaultApp.app.vault; return reading.count { it.v === v } }
         /** Saves from other apps, one at a time, on their own thread. */
         private val saves = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "vault-saves") }
 
@@ -52,6 +53,49 @@ class VaultProvider : DocumentsProvider() {
             Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_FLAGS,
         )
 
+        /** Ids of files Vault handed to another app itself: "o:" and a code that says nothing about the file. */
+        private const val OPENED = "o:"
+        /** The files handed out since the vault was opened, by that id. Empty while Vault is locked. */
+        private val opened = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+        /**
+         * The address another app gets to open [e]. It holds no folder and no name (players and Android itself keep
+         * the addresses they were given), only a code made with the vault's key and the ending, so apps still see what
+         * kind of file it is. The same file gets the same code each time, so a player can go on where Tj stopped.
+         */
+        fun addressFor(v: Vault, e: Entry): Uri {
+            val code = com.tjshea.vault.core.bytesToHex(com.tjshea.vault.core.hmac(v.keys.enc, "vault-open:" + (e.blob ?: e.path))).take(24)
+            val ext = Files.knownExt(e.name)
+            val id = OPENED + code + if (ext.isEmpty()) "" else ".$ext"
+            opened[id] = e.path
+            return DocumentsContract.buildDocumentUri(AUTHORITY, id)
+        }
+
+        /** Ends what [addressFor] gave out: at once here; the caller then takes the permissions back with the result. */
+        fun closeOpened(): List<Uri> {
+            val ids = opened.keys.toList()
+            opened.clear()
+            return ids.map { DocumentsContract.buildDocumentUri(AUTHORITY, it) }
+        }
+
+        /**
+         * What another app is told a handed-out file is called ("Video 3f9a.mp4"): it may keep that name in its history.
+         * The four characters come from the file's code [id], so an app that remembers a page by the name does not
+         * mix two files up.
+         */
+        private fun plainName(name: String, id: String): String {
+            val what = when (Files.kind(name)) {
+                Kind.IMAGE -> "Picture"
+                Kind.VIDEO -> "Video"
+                Kind.AUDIO -> "Music"
+                Kind.DOC -> "Document"
+                Kind.ARCHIVE -> "Archive"
+                else -> "File"
+            }
+            val ext = Files.knownExt(name)
+            return "$what ${id.removePrefix(OPENED).take(4)}" + if (ext.isEmpty()) "" else ".$ext"
+        }
+
         fun idOf(path: String) = PREFIX + path
         fun uriOf(path: String): Uri = DocumentsContract.buildDocumentUri(AUTHORITY, idOf(path))
 
@@ -63,6 +107,11 @@ class VaultProvider : DocumentsProvider() {
             // Every open folder listing re-reads; listings are cheap (all in memory).
             c.contentResolver.notifyChange(DocumentsContract.buildDocumentUri(AUTHORITY, PREFIX), null, true)
             c.contentResolver.notifyChange(DocumentsContract.buildChildDocumentsUri(AUTHORITY, PREFIX), null, true)
+        }
+
+        /** Vault locked: the system's Files app reads every vault folder it still shows again, and finds it closed. */
+        fun notifyLocked(c: Context) {
+            c.contentResolver.notifyChange(Uri.parse("content://$AUTHORITY/document"), null)
         }
 
         private val proxyThread by lazy { HandlerThread("vault-proxy").apply { start() } }
@@ -78,7 +127,9 @@ class VaultProvider : DocumentsProvider() {
         return id.substring(PREFIX.length)
     }
 
+    /** The file or folder [id] stands for, to look at or read (null: the vault itself). */
     private fun entryOf(v: Vault, id: String): Entry? {
+        if (id.startsWith(OPENED)) return opened[id]?.let { v.entry(it) } ?: throw FileNotFoundException("Not open any more")
         val p = pathOf(id)
         if (p.isEmpty()) return null
         return v.entry(p) ?: throw FileNotFoundException("Not in the vault")
@@ -112,6 +163,15 @@ class VaultProvider : DocumentsProvider() {
             row.add(Document.COLUMN_DISPLAY_NAME, context!!.getString(R.string.app_name))
             row.add(Document.COLUMN_MIME_TYPE, Document.MIME_TYPE_DIR)
             row.add(Document.COLUMN_FLAGS, Document.FLAG_DIR_SUPPORTS_CREATE)
+            return
+        }
+        if (id.startsWith(OPENED)) {
+            row.add(Document.COLUMN_DOCUMENT_ID, id)
+            row.add(Document.COLUMN_DISPLAY_NAME, plainName(e.name, id))
+            row.add(Document.COLUMN_MIME_TYPE, Files.mime(e.name))
+            row.add(Document.COLUMN_SIZE, e.size)
+            row.add(Document.COLUMN_LAST_MODIFIED, e.modified)
+            row.add(Document.COLUMN_FLAGS, 0)
             return
         }
         row.add(Document.COLUMN_DOCUMENT_ID, idOf(e.path))
@@ -167,7 +227,7 @@ class VaultProvider : DocumentsProvider() {
         val sm = context!!.getSystemService(StorageManager::class.java)
         // Only a whole new copy ("w", "wt") is taken. "rw" and "a" would need the old bytes in place, and treating them as
         // a full replace would cut the file down to whatever the other app happens to write.
-        if (mode == "w" || mode == "wt") return openForWrite(v, e)
+        if ((mode == "w" || mode == "wt") && !documentId.startsWith(OPENED)) return openForWrite(v, e)
         if (mode != "r") throw FileNotFoundException("Vault takes only whole saves (mode $mode)")
         // Android serves the file through a small FUSE mount that it sometimes fails to bring back up ("mount point is
         // unavailable"): a few tries, each with a fresh reader, before giving up.
@@ -175,21 +235,22 @@ class VaultProvider : DocumentsProvider() {
         for (attempt in 0 until 4) {
             if (attempt > 0) Thread.sleep(150L * attempt)
             val reader = v.reader(e)
-            openReads.incrementAndGet()
+            val back = ReadCallback(v, reader)
+            reading.add(back)
             try {
-                return sm.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, ReadCallback(v, reader), proxyHandler)
+                return sm.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, back, proxyHandler)
             } catch (t: Throwable) {
                 last = t
-                openReads.decrementAndGet()
+                reading.remove(back)
                 runCatching { reader.close() }
                 android.util.Log.w("Vault", "proxy open failed (try ${attempt + 1})", t)
             }
         }
-        throw FileNotFoundException("Could not open ${e.name}: ${last?.message}")
+        throw FileNotFoundException("Could not open the file: ${last?.message}")
     }
 
     /** Serves an open file to another app; once the vault locks, it reads nothing more. */
-    private class ReadCallback(private val v: Vault, private val r: ContentReader) : ProxyFileDescriptorCallback() {
+    private class ReadCallback(val v: Vault, private val r: ContentReader) : ProxyFileDescriptorCallback() {
         private var released = false
         override fun onGetSize(): Long = r.size
         override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
@@ -214,7 +275,7 @@ class VaultProvider : DocumentsProvider() {
             if (released) return
             released = true
             runCatching { r.close() }
-            openReads.decrementAndGet()
+            reading.remove(this)
         }
     }
 

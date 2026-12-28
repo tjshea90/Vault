@@ -72,8 +72,7 @@ class Transfers(
         for (s in list) {
             if (job.cancelled || job.stoppedForSpace) break
             if (insideVaultFolder(s.uri.authority, s.docId)) { job.failed.add("${s.name}: it is part of the vault's own folder"); job.doneItems++; continue }
-            importOne(s, destDir, move, job)
-            job.doneItems++
+            if (importOne(s, destDir, move, job)) job.doneItems++
         }
     }
 
@@ -103,7 +102,8 @@ class Transfers(
         return if (ok) runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() else null
     }
 
-    private fun importOne(s: Src, destDir: String, move: Boolean, job: Job) {
+    /** False when it was stopped before this file was in the vault (its original is where it was): then it does not count. */
+    private fun importOne(s: Src, destDir: String, move: Boolean, job: Job): Boolean {
         job.current = s.name
         try {
             // A file File Manager+ (or the storage itself) points to by its path: moved in at once, nothing copied.
@@ -111,8 +111,8 @@ class Transfers(
                 val f = Stores.pathOfUri(cr, s.uri, s.name, s.size)
                 if (f != null && !insideVault(f)) {
                     // Still being written by another app (a download, a copy): taking it now would cut it off.
-                    if (recentlyWritten(f)) { job.failed.add("${s.name}: it is still being written; add it again in a minute"); return }
-                    if (moveInPath(f, destDir, s.name, job)) return
+                    if (recentlyWritten(f)) { job.failed.add("${s.name}: it is still being written; add it again in a minute"); return true }
+                    if (moveInPath(f, destDir, s.name, job)) return true
                 }
             }
             val input = cr.openInputStream(s.uri) ?: throw IOException("cannot be read")
@@ -120,12 +120,14 @@ class Transfers(
             if (move && !removeOriginal(s.uri)) synchronized(job.kept) { job.kept.add(s.name) }
         } catch (e: CancelledException) {
             job.cancelled = true
+            return false
         } catch (e: NoSpaceException) {
             job.stoppedForSpace = true
             job.failed.add("${s.name}: not enough free space")
         } catch (e: Throwable) {
             job.failed.add("${s.name}: ${e.message ?: "failed"}")
         }
+        return true
     }
 
     /**
@@ -165,8 +167,7 @@ class Transfers(
         for (f in files) {
             if (job.cancelled || job.stoppedForSpace) break
             val dir = made[f.rel.substringBeforeLast('/', "")] ?: made[""]!!
-            importOne(f, dir, move, job)
-            job.doneItems++
+            if (importOne(f, dir, move, job)) job.doneItems++
         }
         if (move && !job.cancelled) {
             // Remove the emptied folders, deepest first; never a volume root, never one that still has files.
@@ -318,6 +319,7 @@ class Transfers(
                 }
             } catch (e: CancelledException) {
                 job.cancelled = true
+                break
             } catch (e: NoSpaceException) {
                 job.stoppedForSpace = true
                 job.failed.add("${p.f.name}: not enough free space")
@@ -336,8 +338,12 @@ class Transfers(
 
     // ------------------------------------------------------------ out
 
+    /** Notes half-written copies while they are being written (null in tests). */
+    private var parts: Traces.Parts? = null
+
     /** Copies (or moves) [paths] into a folder picked with the folder picker, checking every copy. */
-    fun export(paths: List<String>, tree: Uri, move: Boolean, job: Job) {
+    fun export(paths: List<String>, tree: Uri, move: Boolean, job: Job, noting: Traces.Parts? = null) {
+        parts = noting
         val rootId = DocumentsContract.getTreeDocumentId(tree)
         if (insideVaultFolder(tree.authority, rootId)) throw IOException("Pick a folder outside the vault's own folder")
         val top = paths.mapNotNull { v.entry(it) }
@@ -370,28 +376,54 @@ class Transfers(
     private fun exportFile(e: Entry, parentUri: Uri, move: Boolean, job: Job) {
         job.current = e.name
         var made: Uri? = null
+        val temp = Traces.newPartName()
+        var noted: String? = temp // null once [made] is not the noted copy
         try {
-            val temp = ".vault-part-" + com.tjshea.vault.core.Rand.hex(6)
-            made = DocumentsContract.createDocument(cr, parentUri, "application/octet-stream", temp) ?: throw IOException("could not be made there")
-            writeAndCheck(e, made, job)
-            val named = runCatching { DocumentsContract.renameDocument(cr, made, e.name) }.getOrNull()
+            val blob = e.blob ?: throw IOException("is not a file")
+            parts?.making(parentUri, temp, blob)
+            val part = DocumentsContract.createDocument(cr, parentUri, "application/octet-stream", temp) ?: throw IOException("could not be made there")
+            made = part
+            parts?.writing(part, temp, blob)
+            writeAndCheck(e, part, job)
+            val named = runCatching { DocumentsContract.renameDocument(cr, part, e.name) }.getOrNull()
             if (named == null) {
                 // This place cannot rename: write it again under its real name.
-                runCatching { DocumentsContract.deleteDocument(cr, made) }
+                discard(part, temp)
+                noted = null
                 made = DocumentsContract.createDocument(cr, parentUri, Files.mime(e.name), e.name) ?: throw IOException("could not be made there")
                 writeAndCheck(e, made, job)
             }
             made = null
+            // The new name is on the disk before the vault's copy goes: a power cut now must not leave only a hidden
+            // temporary name behind (a rename alone can still be undone by it).
+            if (move && named != null) syncToDisk(named)
+            if (named != null) parts?.finished(temp)
             if (move) v.removeAfterExport(e)
             job.doneItems++
         } catch (x: CancelledException) {
             job.cancelled = true
-            made?.let { runCatching { DocumentsContract.deleteDocument(cr, it) } }
+            made?.let { discard(it, noted) }
         } catch (x: Throwable) {
-            made?.let { runCatching { DocumentsContract.deleteDocument(cr, it) } }
+            made?.let { discard(it, noted) }
             job.failed.add("${e.name}: ${x.message ?: "failed"}")
             job.doneItems++
         }
+    }
+
+    /** Deletes a copy that was not finished; when that fails, its note stays and the next start tries again. */
+    private fun discard(doc: Uri, noted: String?) {
+        if (runCatching { DocumentsContract.deleteDocument(cr, doc) }.getOrDefault(false) && noted != null) parts?.finished(noted)
+    }
+
+    private fun sync(fd: java.io.FileDescriptor) {
+        try { android.system.Os.fsync(fd) } catch (x: android.system.ErrnoException) {
+            if (x.errno != android.system.OsConstants.EINVAL && x.errno != android.system.OsConstants.EROFS) throw IOException("could not be saved to the disk", x)
+        }
+    }
+
+    /** Opened for reading only: nothing in the finished copy is touched. */
+    private fun syncToDisk(doc: Uri) {
+        (cr.openFileDescriptor(doc, "r") ?: throw IOException("could not be opened again")).use { sync(it.fileDescriptor) }
     }
 
     private fun writeAndCheck(e: Entry, to: Uri, job: Job) {
@@ -401,16 +433,17 @@ class Transfers(
             val c = v.exportTo(e, out, { n -> job.add(n) }, { job.cancelled })
             out.flush()
             // On the disk before the vault's copy can be removed: a power cut right after a move out must not empty it.
-            try { android.system.Os.fsync(fd.fileDescriptor) } catch (x: android.system.ErrnoException) {
-                if (x.errno != android.system.OsConstants.EINVAL && x.errno != android.system.OsConstants.EROFS) throw IOException("could not be saved to the disk", x)
-            }
+            sync(fd.fileDescriptor)
             c
         }
         val back = CRC32()
         var len = 0L
         (cr.openInputStream(to) ?: throw IOException("cannot be read back")).use { inp ->
             val buf = ByteArray(128 * 1024)
-            while (true) { val n = inp.read(buf); if (n < 0) break; back.update(buf, 0, n); len += n }
+            while (true) {
+                if (job.cancelled) throw CancelledException()
+                val n = inp.read(buf); if (n < 0) break; back.update(buf, 0, n); len += n
+            }
         }
         if (len != e.size || back.value != crc) throw IOException("the copy did not match; the vault kept it")
     }

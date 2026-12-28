@@ -87,13 +87,23 @@ object Stores {
         return pathOfDocId(id)
     }
 
+    /** The plain path of a document in the tablet's storage ("…/tree/<folder>/document/<file>"), or null. */
+    fun pathOfDoc(doc: Uri): File? {
+        if (doc.authority != EXTERNAL) return null
+        return runCatching { DocumentsContract.getDocumentId(doc) }.getOrNull()?.let { pathOfDocId(it) }
+    }
+
     /** True when files can really be written in [dir] with plain paths (a test file is made and removed). */
-    private fun writable(dir: File): Boolean = runCatching {
-        val t = File(dir, ".w-" + System.nanoTime())
-        val ok = t.createNewFile()
-        t.delete()
-        ok
-    }.getOrDefault(false)
+    fun writable(dir: File): Boolean = synchronized(this) {
+        runCatching {
+            // Always the same name: one that a kill in the middle of this left behind (it is empty) goes with the next try.
+            val t = File(dir, ".w-vault-test")
+            if (t.length() == 0L) t.delete()
+            val ok = t.createNewFile()
+            if (ok) t.delete()
+            ok
+        }.getOrDefault(false)
+    }
 
     /** The vault folder [tree], reached the fastest way allowed. */
     fun open(c: Context, tree: Uri): BlobStore {

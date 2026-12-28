@@ -51,6 +51,23 @@ class ScreenshotTest {
         }
     }
 
+    /** The window on top (a dialog), drawn like [shot]. */
+    private fun dialogShot(name: String): android.app.AlertDialog? {
+        Thread.sleep(1500)
+        inst.waitForIdleSync()
+        @Suppress("UNCHECKED_CAST")
+        val shown = Ui::class.java.getDeclaredField("shown").apply { isAccessible = true }.get(Ui) as Map<android.app.AlertDialog, *>
+        var d: android.app.AlertDialog? = null
+        inst.runOnMainSync {
+            d = shown.keys.firstOrNull { it.isShowing }
+            val v = d?.window?.decorView ?: return@runOnMainSync
+            val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+            v.draw(Canvas(b))
+            FileOutputStream(File(out, "$name.png")).use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        return d
+    }
+
     private fun picture(hue: Float): ByteArray {
         val b = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
         val c = Canvas(b)
@@ -69,7 +86,7 @@ class ScreenshotTest {
     @Test fun screens() {
         val app = VaultApp.app
         app.registerActivityLifecycleCallbacks(tracker)
-        val dir = File(ctx.cacheDir, "shot-vault").apply { deleteRecursively() }
+        val dir = File(ctx.filesDir, "shot-vault").apply { deleteRecursively() }
         val code = RecoveryCode.generate()
         val v = Vault.create(FileBlobStore(dir), code)
         fun add(d: String, n: String, b: ByteArray) = v.importStream(d, n, ByteArrayInputStream(b), b.size.toLong(), System.currentTimeMillis() - n.length * 86_400_000L)
@@ -113,6 +130,13 @@ class ScreenshotTest {
             app.settings.setLastDir(v.keys, "Documents")
             a = launch(MainActivity::class.java)
             shot("08-empty-folder")
+            inst.runOnMainSync { DefaultApps.settings(a) }
+            dialogShot("10-default-apps")?.let { d -> inst.runOnMainSync { d.listView.performItemClick(d.listView.getChildAt(0), 0, 0) } }
+            dialogShot("11-videos-open-with")?.let { d ->
+                val last = d.listView.adapter.count - 1
+                inst.runOnMainSync { d.listView.performItemClick(d.listView.getChildAt(last), last, last.toLong()) }
+            }
+            dialogShot("12-default-apps-chosen")?.let { d -> inst.runOnMainSync { d.dismiss() } }
             // Vault's own picker for files and whole folders (with storage access, as after Tj allows it).
             for (p in listOf(android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
                 runCatching { inst.uiAutomation.grantRuntimePermission(ctx.packageName, p) }

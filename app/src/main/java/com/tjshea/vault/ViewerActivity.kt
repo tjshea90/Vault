@@ -1,7 +1,6 @@
 package com.tjshea.vault
 
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -53,6 +52,9 @@ class ViewerActivity : Activity() {
         enum class Mode { IMAGE, MEDIA, PDF, TEXT }
 
         private val textExt = setOf("txt", "md", "csv", "json", "xml", "log", "ini", "cfg", "conf", "yaml", "yml", "srt", "vtt", "html", "htm", "js", "css", "kt", "java", "py", "sh", "properties", "tsv", "nfo")
+
+        /** True for an ending the text viewer goes by. */
+        fun knowsText(ext: String): Boolean = ext in textExt
 
         /** Which built-in viewer opens [name], or null when another app has to. */
         fun modeOf(name: String): Mode? {
@@ -140,7 +142,12 @@ class ViewerActivity : Activity() {
         work.shutdown()
     }
 
-    private fun uri(p: String): Uri = VaultProvider.uriOf(p)
+    /** The file's address without its name: Android's own player writes the address in the log when it cannot play it. */
+    private fun uri(p: String): Uri {
+        val v = app.vault
+        val e = v?.entry(p)
+        return if (v != null && e != null) VaultProvider.addressFor(v, e) else VaultProvider.uriOf("")
+    }
 
     private fun closeContent() {
         video?.stopPlayback(); video = null
@@ -282,7 +289,8 @@ class ViewerActivity : Activity() {
                 fd to PdfRenderer(fd)
             }.onFailure { android.util.Log.w("Vault", "pdf failed", it) }.getOrNull()
             ui.post {
-                if (isDestroyed || path != p) { r?.let { (fd, pr) -> work.execute { pr.close(); fd.close() } }; return@post }
+                // On a thread of its own: [work] takes nothing any more once this screen is gone.
+                if (isDestroyed || path != p) { r?.let { (fd, pr) -> Thread { runCatching { pr.close(); fd.close() } }.start() }; return@post }
                 spinner.visibility = View.GONE
                 if (r == null) { failed("This PDF could not be opened (it may be protected with a password)."); return@post }
                 val (fd, pr) = r
@@ -367,15 +375,7 @@ class ViewerActivity : Activity() {
     // ------------------------------------------------------------ other apps
 
     private fun openWith() {
-        val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri(path), Files.mime(path.substringAfterLast('/')))
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        app.externalLaunch = true
-        try {
-            startActivity(Intent.createChooser(i, "Open with"))
-        } catch (x: ActivityNotFoundException) {
-            app.externalLaunch = false
-            toast("No other app on this tablet opens this file")
-        }
+        app.vault?.entry(path)?.let { DefaultApps.ask(this, it) }
     }
 
     private fun iconButton(icon: Int, desc: String, click: () -> Unit) = ImageButton(this).apply {

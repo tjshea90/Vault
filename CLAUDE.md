@@ -48,6 +48,18 @@ the GitHub Release. Separate from the novig / Vigilant projects; nothing here to
   committed only when the writer closed cleanly (`checkError`), never an empty save over a file with content. A
   short read is an error, never a quiet end. Vault's own pickers pass EXTRA_EXCLUDE_SELF and `Transfers` refuses
   its authority as a source or destination.
+- Clean when closed (1.2.0, Tj 2026-12-27; `research/CLEAN_CLOSE_2026-12-27.md`): nothing about the vault's files is
+  written outside the vault. Previews live in memory only (`Thumbs`: bounded, dropped at lock). Other apps get
+  `o:<hmac>.<ending>` addresses and plain names, never a real name or folder (`VaultProvider.addressFor`); put no real name
+  into an intent that goes to another app, a log line, the saved state or a file. Closing or swiping Vault away locks at
+  once, whatever another app is reading (`VaultApp`, `closing`). Every window that shows names goes through `Ui.dialog`, so
+  that the lock closes it. The clean-up (`core/Wipe`, `Traces.sweep`) may only ever get the app's `cacheDir`: never give it, or
+  write a new one that takes, a path in the vault. `Traces.removeParts` deletes a half-written export only by its exact
+  temporary name and only while the vault still lists the file it was made from. `no_backup/index.bin` stays: it is
+  sealed, and gives a file its name back after a cut-off rename.
+- Default apps (1.2.0, `DefaultApps.kt`): one choice per kind of file, kept as component + label. Endings Android 10 does
+  not know as videos are in its own list. Only kinds that are looked at (videos, music, pictures, PDF, books) are left out
+  of the recent apps: Android closes such a task by itself, which would lose typed text in an editor.
 - Import/export copy, read back, check CRC32 and length, then remove the original, except a move on the same
   storage with direct access, which renames (above). Never delete a volume root (docId ending in ":"); never take
   the vault's own folder (or any folder holding a `.vk`) into the vault. A long job is cancelled when the vault

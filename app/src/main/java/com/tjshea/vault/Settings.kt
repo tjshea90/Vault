@@ -20,6 +20,8 @@ class Settings(private val ctx: Context) {
 
     companion object {
         private const val PIN_ITER = 10_000
+        /** The index while it is being written; one left by a kill is removed by [Traces.sweep]. */
+        const val CACHE_TMP = "index.tmp"
         const val SORT_NAME = 0
         const val SORT_NAME_DESC = 1
         const val SORT_NEW = 2
@@ -71,13 +73,26 @@ class Settings(private val ctx: Context) {
         set(v) { p.edit().putLong("lockDelay", v).apply() }
 
     /** The folder Tj was last in, sealed with the vault's key (a folder name is private too). */
-    fun lastDir(k: VaultKeys): String {
-        val sealed = p.getString("lastDirSealed", null) ?: return ""
-        return runCatching { String(Gcm.openPacked(hmac(k.enc, "vault-lastdir"), unb64(sealed)), Charsets.UTF_8) }.getOrDefault("")
-    }
+    fun lastDir(k: VaultKeys): String = p.getString("lastDirSealed", null)?.let { openDir(k, it) } ?: ""
 
     fun setLastDir(k: VaultKeys, dir: String) {
-        p.edit().remove("lastDir").putString("lastDirSealed", b64(Gcm.sealPacked(hmac(k.enc, "vault-lastdir"), dir.toByteArray(Charsets.UTF_8)))).apply()
+        p.edit().remove("lastDir").putString("lastDirSealed", sealDir(k, dir)).apply()
+    }
+
+    /** A folder's path sealed with the vault's key, for anything that keeps it outside the vault. */
+    fun sealDir(k: VaultKeys, dir: String): String = b64(Gcm.sealPacked(hmac(k.enc, "vault-lastdir"), dir.toByteArray(Charsets.UTF_8)))
+
+    fun openDir(k: VaultKeys, sealed: String): String? =
+        runCatching { String(Gcm.openPacked(hmac(k.enc, "vault-lastdir"), unb64(sealed)), Charsets.UTF_8) }.getOrNull()
+
+    /** Which app opens a kind of file (DefaultApps.Group): nothing (Vault's usual way), "ask", or an app's component. */
+    fun opener(group: String): String? = p.getString("open.$group", null)
+
+    /** The name of the app in [opener], to show it (also when it is not installed any more). */
+    fun openerName(group: String): String = p.getString("openName.$group", null) ?: "That app"
+
+    fun setOpener(group: String, value: String?, name: String?) {
+        p.edit().putString("open.$group", value).putString("openName.$group", name).apply()
     }
 
     /** Seals the code and keys with [pin]. Slow on purpose (about half a second on the tablet): call off the main thread. */
@@ -129,7 +144,7 @@ class Settings(private val ctx: Context) {
     fun readCache(): ByteArray? = runCatching { if (cacheFile.isFile) cacheFile.readBytes() else null }.getOrNull()
 
     fun writeCache(b: ByteArray) {
-        val tmp = File(cacheFile.parentFile, "index.tmp")
+        val tmp = File(cacheFile.parentFile, CACHE_TMP)
         tmp.writeBytes(b)
         tmp.renameTo(cacheFile)
     }

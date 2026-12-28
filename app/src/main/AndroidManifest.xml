@@ -11,6 +11,14 @@
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
+    <!-- To list the apps that open a kind of file (Settings, Default apps): Android 11+ hides other apps otherwise. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="content" android:mimeType="*/*" />
+        </intent>
+    </queries>
+
     <application
         android:name=".VaultApp"
         android:allowBackup="false"
