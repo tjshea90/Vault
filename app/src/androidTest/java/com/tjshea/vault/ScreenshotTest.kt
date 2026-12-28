@@ -135,7 +135,8 @@ class ScreenshotTest {
             app.settings.setLastDir(v.keys, "Documents")
             a = launch(MainActivity::class.java)
             shot("08-empty-folder")
-            inst.runOnMainSync { DefaultApps.settings(a) }
+            // The screen in front: the one [launch] saw can be the older one, made again (turned) just before it was closed.
+            inst.runOnMainSync { DefaultApps.settings(current!!) }
             dialogShot("10-default-apps")?.let { d -> inst.runOnMainSync { d.listView.performItemClick(d.listView.getChildAt(0), 0, 0) } }
             val open = dialogShot("11-videos-open-with")
             open?.let { d ->
