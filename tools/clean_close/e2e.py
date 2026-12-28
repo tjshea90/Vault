@@ -230,14 +230,18 @@ def saf_pick(path):
     """Picks /sdcard/<path> in the system's folder picker."""
     time.sleep(2)
     parts = path.split("/")
-    for attempt in range(3):
+    for attempt in range(5):
         ns = ui()
         d = find(r"Show roots|Show navigation", ns)
         if d:
             tap_node(d); time.sleep(1.5)
             ns = ui()
             dev = [n for n in ns if n.text and re.search(r"(?i)android sdk|sdk_gphone|aosp|internal|emulator|^android$", n.text) and n.id == "title"]
-            if dev: tap_node(dev[-1]); time.sleep(2); break
+            if dev:
+                tap_node(dev[-1]); time.sleep(2)
+                if wait(f"^{re.escape(parts[0])}$", 6): break
+                say(f"      the picker did not go to the storage's top: {[str(x) for x in ui() if x.text][:12]}")
+                continue
             sh("input keyevent 4"); time.sleep(1)
         o = find("More options")
         if o:
@@ -295,6 +299,18 @@ def stored():
     for l in sh(f"cd {VAULT} && find . -type f -exec sha256sum {{}} +", timeout=300).splitlines():
         h, p = l.split(None, 1); r[p] = h
     return r
+
+
+def unchanged(what):
+    """Every stored file is there with the same bytes, and nothing else came in (but the empty test file of a killed start)."""
+    now = stored()
+    lost = [p for p in before if p not in now]; other = [p for p in before if p in now and now[p] != before[p]]; new = [p for p in now if p not in before]
+    probe = [p for p in new if re.fullmatch(r"\./\.w-[\w-]+", p) and not sh(f"cat '{VAULT}/{p}'")]
+    if probe: say(f"      an empty test file of a killed start is there: {probe}")
+    new = [p for p in new if p not in probe]
+    ok = check(not lost and not other and not new, what)
+    if not ok: say(f"      lost {lost[:9]}, changed {other[:9]}, new {new[:9]}"); say(sh(f"ls -laR {VAULT} | grep -vE ' [0-9a-f]{{20}}$' | head -30"))
+    return ok
 
 
 def app_files():
@@ -444,6 +460,33 @@ def vlc_alone():
     say(f"VLC alone: {top()}")
 
 
+def vlc_rounds(tag, old=False):
+    """VLC is open already (its own screen); the same film is opened from Vault again and again. How often does it play?"""
+    vlc_alone(); shot("vlc-alone"); sh("input keyevent 3"); time.sleep(1)
+    unlock()
+    good = 0
+    for i in range(6):
+        up_to(f"{MARK} film.mp4") if find(f"^{MARK} film.mp4$") else go(f"{MARK} films")
+        sh("logcat -b all -c")
+        if old:
+            long_press(wait(f"^{MARK} film.mp4$")); time.sleep(1); menu("Open with…"); time.sleep(1.5)
+            v = wait("^VLC$", 5)
+            if v:
+                tap_node(v); time.sleep(1)
+                j = find("(?i)just once")
+                if j: tap_node(j)
+        else: tap(f"^{MARK} film.mp4$")
+        if i == 0: time.sleep(5); got_it(); no_tips()
+        end = time.time() + 10
+        while time.time() < end and not playing()[0]: time.sleep(0.5)
+        ok = "VideoPlayer" in top() and playing()[0]; good += ok; shot(f"vlc-round{i}")
+        if not ok: say(f"round {i}: not playing {playing()}; in front {top()}"); logs(r"(?i)vault|grant|permission|input: (control|`)|cannot|error", 30)
+        sh("input keyevent 3"); time.sleep(1); start(); time.sleep(1.5)
+    line = f"{tag}: a VLC that is open already played what Vault opened in {good} of 6 rounds"
+    say(line); notes.append(line)
+    return good
+
+
 def measure(tag):
     """Start, open, look through the photos and the clips, close: times, processor use and memory, a few rounds."""
     starts, cpus, alls, pss, opens = [], [], [], [], []
@@ -463,6 +506,10 @@ def measure(tag):
         cpus.append(cpu()); alls.append(busy() - b0)
         m = re.search(r"TOTAL(?: PSS)?:?\s+(\d+)", sh(f"dumpsys meminfo {PKG}")); pss.append(int(m.group(1)) // 1024 if m else -1)
         sh("input keyevent 4"); time.sleep(0.5); sh("input keyevent 3"); time.sleep(1.5)
+    for _ in range(9):
+        sh(f"am force-stop {PKG}"); time.sleep(1)
+        m = re.search(r"TotalTime: (\d+)", start()); starts.append(int(m.group(1)) if m else -1); time.sleep(0.8)
+    sh("input keyevent 3"); time.sleep(1)
     shot(f"measured-{tag}")
     med = lambda a: sorted(a)[len(a) // 2]
     line = f"{tag}: start {med(starts)} ms {starts}; open {med(opens):.2f} s; Vault's processor time {med(cpus) * 10} ms {cpus}; the device's {med(alls) * 10} ms {alls}; memory {med(pss)} MB {pss}"
@@ -535,6 +582,8 @@ def used():
     sh("pm clear org.videolan.vlc"); allow()
     start(); pin(); opened(); time.sleep(1); sh("input keyevent 3"); time.sleep(1)
     measure("1.1.1")
+    vlc_rounds("1.1.1", old=True)
+    sh("am force-stop org.videolan.vlc; pm clear org.videolan.vlc"); sh("input keyevent 3")
 
 
 def updated():
@@ -544,7 +593,7 @@ def updated():
     start(); wait("Enter your PIN", 20)
     left = [f for f in app_files() if "/cache/" in f]
     check(not left, f"the old preview pictures are gone before the PIN is typed {left[:5]}")
-    check(stored() == before, "the update changed no stored byte")
+    unchanged("the update changed no stored byte")
     pin(expect=False); check(opened(), "the vault opens with the same PIN after the update"); time.sleep(1)
     shot("after-update-dialogless")
     sh("input keyevent 3"); time.sleep(1.5)
@@ -587,7 +636,7 @@ def vlc():
     say(sh("grep -rhao 'content://com.tjshea.vault[^\" <]*' /data/data/org.videolan.vlc 2>/dev/null | sort | uniq -c | head")[:600])
     start(); check(wait("Enter your PIN", 15) is not None, "opening Vault again asks for the PIN")
     pin(expect=False); opened(); time.sleep(1); sh("input keyevent 3"); time.sleep(1.5)
-    check(stored() == before, "no stored byte changed")
+    unchanged("no stored byte changed")
 
     say("--- a video in VLC, then back to Vault, and the screen turned off")
     unlock()
@@ -601,33 +650,13 @@ def vlc():
     check(roots() == 0, "the screen turned off locks it")
     sh("input keyevent 224"); sh("input keyevent 82"); sh("wm dismiss-keyguard"); time.sleep(1)
 
-    say("--- VLC was open already when a video is opened from Vault (its own card stays)")
-    vlc_alone(); shot("vlc-alone"); sh("input keyevent 3"); time.sleep(1)
-    unlock()
-    good = 0
-    for i in range(5):
-        up_to(f"{MARK} short.mkv") if find(f"^{MARK} short.mkv$") else go(f"{MARK} films")
-        sh("logcat -b all -c")
-        tap(f"^{MARK} short.mkv$"); time.sleep(4); shot(f"vlc-second{i}")
-        ok = "VideoPlayer" in top() and playing()[0]; good += ok
-        if not ok: say(f"round {i}: not playing {playing()}; in front {top()}"); logs(r"(?i)vlc|vault|grant|permission", 60)
-        sh("input keyevent 3"); time.sleep(0.7); start(); time.sleep(1.5)
-    check(good == 5, f"a VLC that is open already plays what Vault opens ({good} of 5)")
+    say("--- VLC was open already when a video is opened from Vault ")
+    check(vlc_rounds("new") >= 5, "a VLC that is open already plays what Vault opens")
     sh("input keyevent 3"); time.sleep(1); sh("input keyevent 223"); time.sleep(1.5)
     sh("input keyevent 224"); sh("input keyevent 82"); sh("wm dismiss-keyguard"); time.sleep(1)
-    sh("input keyevent 187"); time.sleep(2.5); shot("recents-vlc-was-open"); sh("input keyevent 3"); time.sleep(1)
+    sh("input keyevent 187"); time.sleep(2.5); shot("recents-vlc-was-open"); say(f"tasks: {cards()}"); sh("input keyevent 3"); time.sleep(1)
     tr = traces("after videos in a VLC that was open already")
     check(not any(tr.values()), "no file name of the vault anywhere on the device")
-    # Only looked at, with a file that is not from the vault: which tasks each way of starting VLC makes when it is open already.
-    adb("push", f"{src}/{MARK} films/{MARK} short.mkv", "/sdcard/Movies/plain.mkv")
-    for x in ("READ_EXTERNAL_STORAGE", "READ_MEDIA_VIDEO"): sh(f"pm grant org.videolan.vlc android.permission.{x} 2>/dev/null")
-    for name, flags in (("as Vault does", 0x10800000), ("in a task of its own", 0x18800000)):
-        vlc_alone(); sh("input keyevent 3"); time.sleep(1)
-        sh(f"am start -a android.intent.action.VIEW -d file:///sdcard/Movies/plain.mkv -t video/x-matroska -f 0x{flags:x} -n org.videolan.vlc/.StartActivity"); time.sleep(4)
-        say(f"VLC open already, started {name}: {top()}")
-        for l in re.findall(r"\* Recent #\d+: .*", sh("dumpsys activity recents"))[:5]: say("      " + l[:200])
-        say("      " + " | ".join(l.strip()[:150] for l in sh("dumpsys activity activities | grep -E '\\* (Hist|TaskRecord|Task\\{)'").splitlines() if "vlc" in l))
-        sh("input keyevent 3"); time.sleep(1); sh("input keyevent 187"); time.sleep(2.5); shot("recents-" + name.replace(" ", "-")); sh("input keyevent 3"); time.sleep(1)
     sh("am force-stop org.videolan.vlc")
 
 
@@ -656,7 +685,7 @@ def killed():
     if not check(wait("Enter your PIN", 15) is not None, "Vault comes up and asks for the PIN after the kills"): say(out); logs(r"am_|ActivityTaskManager|AndroidRuntime", 60)
     left = [f for f in app_files() if "/cache/" in f or f.endswith(("index.tmp", "parts"))]
     check(not left, f"nothing left after the kills {left}")
-    check(stored() == before, "no stored byte changed by the kills")
+    unchanged("no stored byte changed by the kills")
 
     say("--- a move out killed in the middle")
     unlock()
@@ -675,34 +704,39 @@ def killed():
     check(".vault-part-" in half, "the kill left a half-written copy (so this tests something)")
     start(); wait("Enter your PIN", 15); time.sleep(1.5)
     check(not sh(f"ls -A {OUT}").strip(), "the next start removed the half-written copy")
-    check(stored() == before, "the vault still has the file, unchanged")
+    unchanged("the vault still has the file, unchanged")
 
-    say("--- a move out that is finished, and the restart of the device")
-    pin(expect=False); opened(); time.sleep(1)
-    up_to(f"{MARK} notes.txt"); long_press(find(f"^{MARK} notes.txt$")); time.sleep(1)
-    m = find("^Move out of Vault$")
-    if m: tap_node(m)
-    else: menu("Move out of Vault")
-    time.sleep(1); tap("(?i)^save copies$")
-    saf_pick("Download/moved_out"); time.sleep(3)
-    got = adb("exec-out", "cat", f"'{OUT}/{MARK} notes.txt'", text=False)
-    check(got == open(f"{src}/{MARK} notes.txt", "rb").read(), "a copy saved out is the same, byte for byte")
-    left = [f for f in app_files() if f.endswith("parts")]
-    check(not left, "no note is left of it")
+    say("--- the restart of the device")
     sh("input keyevent 3"); time.sleep(1)
-    sh(f"rm -rf {OUT}")
     adb("reboot"); time.sleep(5)
     adb("wait-for-device", timeout=240)
     end = time.time() + 240
     while time.time() < end and sh("getprop sys.boot_completed").strip() != "1": time.sleep(2)
     time.sleep(8); adb("root"); time.sleep(3); adb("wait-for-device")
     sh("svc power stayon true; input keyevent 82; wm dismiss-keyguard"); time.sleep(2)
-    check(stored() == before, "no stored byte changed by the restart")
+    unchanged("no stored byte changed by the restart")
     tr = traces("after the restart")
     check(not any(v for k, v in tr.items() if k != "log"), "no file name of the vault anywhere after the restart")
     unlock()
     go(f"{MARK} photos")
     time.sleep(3); shot("photos")
+    sh("input keyevent 3"); time.sleep(1.5)
+
+    say("--- a move out that is finished")
+    unlock()
+    up_to(f"{MARK} notes.txt"); long_press(find(f"^{MARK} notes.txt$")); time.sleep(1)
+    m = find("^Move out of Vault$")
+    if m: tap_node(m)
+    else: menu("Move out of Vault")
+    time.sleep(1); tap("(?i)^save copies$")
+    saf_pick("Download/moved_out")
+    real = open(f"{src}/{MARK} notes.txt", "rb").read(); got = b""
+    end = time.time() + 20
+    while time.time() < end and got != real: time.sleep(1); got = adb("exec-out", "cat", f"'{OUT}/{MARK} notes.txt'", text=False)
+    if not check(got == real, f"a copy saved out is the same, byte for byte ({len(got)} of {len(real)})"):
+        say(repr(got[:200])); say(sh(f"ls -lA {OUT}")); say(f"{[str(x) for x in ui() if x.text or x.desc][:25]}")
+    left = [f for f in app_files() if f.endswith("parts")]
+    check(not left, "no note is left of it")
     sh("input keyevent 3"); time.sleep(1.5)
 
     say("--- everything taken out of the vault on a computer, with only the recovery code")

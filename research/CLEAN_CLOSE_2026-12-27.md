@@ -68,6 +68,15 @@ No way found to lose, cut or hide a stored file or an original. Six smaller poin
 6. Kept as it is: a music app that stops when its card goes may stop once another app is opened. Its card would show the
    song's title, and Tj asked for no traces; VLC goes on playing.
 
+## Found by the end-to-end test
+- With VLC open already, a video from Vault joined VLC's own task, and its card in the recent apps showed a picture of the video
+  (Android 10). Files that are looked at now always get a new task (`FLAG_ACTIVITY_MULTIPLE_TASK`). Android then also takes the
+  older card of that app off the list; the app itself is still there.
+- A kill in the very moment Vault tests whether its folder can be written left an empty `.w-...` file in it (old). The test file now
+  always has one name, and the next start removes it.
+- Android 14 and later keep a prepared copy of the app's code in its cache folder (`oat_primary`), for a faster start. The clean-up
+  leaves that alone: it holds nothing of any file, and Android would have to make it again after every lock.
+
 ## Steps
 - [x] Read the code, list the traces
 - [x] Code: Wipe, Traces, Thumbs in memory, opaque addresses, dialogs, lock on close

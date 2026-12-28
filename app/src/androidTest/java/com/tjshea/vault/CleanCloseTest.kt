@@ -384,6 +384,9 @@ class CleanCloseTest {
             assertFalse(Uri.decode(i.dataString).contains(mark))
             assertTrue(i.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
             assertEquals(0, i.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            // Out of the recent apps, also when that app is open already.
+            val own = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+            assertEquals(own, i.flags and own)
             assertTrue(app.externalLaunch)
             app.externalLaunch = false
             // Asked each time: Android's list.
@@ -403,6 +406,20 @@ class CleanCloseTest {
         } finally {
             inst.removeMonitor(c)
         }
+    }
+
+    /** The test file that shows whether a folder can be written: gone after each try, also one that a kill left. */
+    @Test fun theWriteTest_leavesNothing_andTouchesNothing() {
+        val d = File(ctx.filesDir, "probe").apply { deleteRecursively(); mkdirs() }
+        File(d, "mine").writeText("x")
+        File(d, ".w-vault-test").createNewFile()
+        assertTrue(Stores.writable(d))
+        assertEquals(listOf("mine"), d.list()!!.toList())
+        File(d, ".w-vault-test").writeText("not Vault's")
+        Stores.writable(d)
+        assertEquals("not Vault's", File(d, ".w-vault-test").readText())
+        assertFalse(Stores.writable(File(d, "not there")))
+        d.deleteRecursively()
     }
 
     /** Runs in the other app for real: it gets the right bytes under a plain name, and nothing after the lock. */

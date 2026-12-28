@@ -119,14 +119,15 @@ object DefaultApps {
     /**
      * To open [e] in another app: read only, by an address and a name that say nothing about it, and in a task of its own.
      * For what is only looked at or listened to, Android leaves that task out of the recent apps, where its picture
-     * would show the file. Not for documents and the like: Android closes such a task once Tj goes on to other apps,
-     * and something typed there would be lost with it.
+     * would show the file; a new task also when that app is open already, else the file would show on that app's own card
+     * (seen with VLC on Android 10). Not for documents and the like: Android closes such a task once Tj goes on to other
+     * apps, and something typed there would be lost with it.
      */
     private fun intentFor(e: Entry, type: String): Intent? {
         val v = VaultApp.app.vault ?: return null
         return Intent(Intent.ACTION_VIEW).setDataAndType(VaultProvider.addressFor(v, e), type)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            .addFlags(if (groupOf(e.name).look) Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS else 0)
+            .addFlags(if (groupOf(e.name).look) Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or Intent.FLAG_ACTIVITY_MULTIPLE_TASK else 0)
     }
 
     private fun launch(a: Activity, i: Intent, e: Entry) {
