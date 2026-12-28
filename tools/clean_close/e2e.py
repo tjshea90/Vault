@@ -328,6 +328,8 @@ def traces(where):
     say(f"traces {where}: " + ", ".join(f"{k} {len(v)}" for k, v in r.items()))
     for k, v in r.items():
         for x in v[:8]: say(f"      {k}: {x[:230]}")
+        if k == "content":
+            for x in v[:4]: say("        in it: " + repr(sh(f"strings -n 6 '{x}' | grep {MARK} | sort -u | head -6"))[:700])
     return r
 
 
@@ -398,6 +400,12 @@ def playing():
     """(playing, position in ms) as VLC tells the system."""
     m = re.search(r"org\.videolan\.vlc.*?state=PlaybackState \{state=(?:\w+\()?(\d+)\)?, position=(\d+)", sh("dumpsys media_session"), re.S)
     return (m.group(1) == "3", int(m.group(2))) if m else (False, -1)
+
+
+def got_it():
+    """Android's one-time note about full screen, over the first video."""
+    n = find(r"(?i)^got it$")
+    if n: tap_node(n); time.sleep(1)
 
 
 def vlc_alone():
@@ -493,7 +501,7 @@ def used():
         tap_node(v); time.sleep(1)
         j = find("(?i)just once")
         if j: tap_node(j)
-    time.sleep(6); shot("old-vlc"); say(f"in front: {top()}")
+    time.sleep(6); got_it(); shot("old-vlc"); say(f"in front: {top()}")
     sh("input keyevent 3"); time.sleep(1)
     old = traces("after 1.1.1, still open in VLC")
     old_app = [f for f in app_files() if "/cache/" in f]
@@ -511,7 +519,8 @@ def updated():
     sh("logcat -b all -c")
     say(adb("install", "-r", NEW, timeout=120).strip()[-60:])
     start(); wait("Enter your PIN", 20)
-    check(not [f for f in app_files() if "/cache/" in f], "the old preview pictures are gone before the PIN is typed")
+    left = [f for f in app_files() if "/cache/" in f]
+    check(not left, f"the old preview pictures are gone before the PIN is typed {left[:5]}")
     check(stored() == before, "the update changed no stored byte")
     pin(expect=False); check(opened(), "the vault opens with the same PIN after the update"); time.sleep(1)
     shot("after-update-dialogless")
@@ -530,7 +539,7 @@ def vlc():
     tap("(?i)^done$")
     sh("logcat -b all -c")
     go(f"{MARK} films"); tap(f"^{MARK} film.mp4$")
-    time.sleep(7)
+    time.sleep(5); got_it()
     t = top(); shot("vlc-playing-1")
     check("org.videolan.vlc" in t, f"a tap on a video opens VLC (in front: {t})")
     check(playing()[0], f"the video plays {playing()}")
