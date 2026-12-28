@@ -32,7 +32,7 @@
   output inside the vault refused. Tests: DataSafetyTest (JVM, 10), DataSafetyDeviceTest (emulator, 7), CI
   recovery also with a damaged .vk.
 
-- 1.2.0 (released 2026-12-28, CN=Vault: https://github.com/tjshea90/Vault/releases/tag/v1.2.0; Tj, 2026-12-27: "as soon as I close the app or swipe it out of my recent apps, it immediately and
+- 1.2.0 (released 2026-12-28, versionCode 65, CN=Vault: https://github.com/tjshea90/Vault/releases/tag/v1.2.0; Tj, 2026-12-27: "as soon as I close the app or swipe it out of my recent apps, it immediately and
   permanently deletes all cache, temporary files, and any traces", without touching the vault, and "allow me to choose which
   apps to open my files with by default"): nothing about the vault's files is written outside the vault any more (previews in
   memory only, addresses and names for other apps that say nothing, the open folder sealed in the saved state); closing or

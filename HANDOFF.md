@@ -31,5 +31,8 @@ Tj's request, word for word (2026-12-27, 23:20Z):
 1. `git fetch origin` and look at `git log --oneline origin/main -10` and any newer work branch.
 2. Read `CLAUDE.md` (Decided, checks without an SDK) and `CHECKPOINT.md`.
 3. Checks here: `cd tools/localcheck && gradle -q test`; `cd tools/androidcheck && gradle -q compileKotlin compileDeviceTestKotlin`.
-4. CI (`.github/workflows/build.yml`) runs the tests and the emulator on a push to `main`; a `v*` tag publishes the signed APK.
+4. CI (`.github/workflows/build.yml`) runs the tests and the emulator on a push to `main`. **To release:** run that workflow on `main` with the
+   version (`gh api -X POST repos/tjshea90/Vault/actions/workflows/build.yml/dispatches -f ref=main -f 'inputs[version]=1.2.3'`). Every release so far
+   was made this way; it makes the `v*` tag itself. GitHub refuses a tag pushed from a cloud session (403, 2026-12-28). Push nothing to `main` until
+   the run has ended: a push cancels it.
 5. After every finished step: commit, push, and update this file and `CHECKPOINT.md`.
