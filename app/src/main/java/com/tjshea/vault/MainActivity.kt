@@ -82,7 +82,8 @@ class MainActivity : Activity() {
     private var backCallback: Any? = null
     private var progress: Ui.Progress? = null
 
-    private val encrypted by lazy { EncryptedFolders(this) }
+    /** The screens of encrypted folders. */
+    val encrypted by lazy { EncryptedFolders(this) }
     /** While a picker is open: the folder that what is picked goes to, and the encrypted folder that is in (its number). */
     private var importDir: String? = null
     private var importBox: String? = null

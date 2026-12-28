@@ -4,7 +4,7 @@
 set -u
 PKG=com.tjshea.vault
 fail=0
-for C in OnDeviceTest SafStoreTest TapToOpenTest CleanCloseTest FileStoreTest DataSafetyDeviceTest; do
+for C in OnDeviceTest SafStoreTest TapToOpenTest CleanCloseTest EncryptedFoldersTest FileStoreTest DataSafetyDeviceTest; do
   echo "::group::$C"
   if [ "$C" = FileStoreTest ]; then
     # Direct storage access, as Tj allows it on the tablet (asked once by the app).
