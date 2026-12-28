@@ -268,7 +268,7 @@ class SetupActivity : Activity() {
                 v
             }
             app.main.post {
-                r.onSuccess { v -> app.unlocked(v); openMain() }
+                r.onSuccess { v -> app.unlocked(v); if (app.onScreen) openMain() else { app.lock(); finish() } }
                 r.onFailure { e -> Ui.message(this, "Could not make the vault", e.message ?: "Unknown error"); createStart() }
             }
         }
@@ -338,7 +338,7 @@ class SetupActivity : Activity() {
                 r.onSuccess {
                     app.unlocked(v)
                     if (v.unreadable > 0) toast("${v.unreadable} stored files could not be read")
-                    openMain()
+                    if (app.onScreen) openMain() else { app.lock(); finish() }
                 }
                 r.onFailure { e -> Ui.message(this, "Could not finish", e.message ?: "Unknown error") }
             }

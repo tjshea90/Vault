@@ -17,7 +17,6 @@ import com.tjshea.vault.core.FileBlobStore
 import com.tjshea.vault.core.RecoveryCode
 import com.tjshea.vault.core.Vault
 import org.junit.After
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -59,16 +58,18 @@ class CleanCloseTest {
         return ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
     }
 
-    private val made = LinkedHashMap<String, ByteArray>()
+    /** What was put in: only its check sum (the emulator gives an app little memory). */
+    private val made = LinkedHashMap<String, List<Byte>>()
+    private val clip get() = "$mark films/old/$mark clip.mp4"
 
     @Before fun setUp() {
         dir.deleteRecursively()
         ctx.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
         v = Vault.create(FileBlobStore(dir), code)
-        fun add(d: String, n: String, b: ByteArray) { v.importStream(d, n, ByteArrayInputStream(b), b.size.toLong(), 1_600_000_000_000 + n.length); made[if (d.isEmpty()) n else "$d/$n"] = b }
+        fun add(d: String, n: String, b: ByteArray) { v.importStream(d, n, ByteArrayInputStream(b), b.size.toLong(), 1_600_000_000_000 + n.length); made[if (d.isEmpty()) n else "$d/$n"] = sha(b) }
         for (i in 1..12) add("$mark photos", "$mark $i.jpg", jpeg(i * 25f) + "$mark $i".toByteArray())
         add("", "$mark notes.txt", "$mark hello".repeat(50).toByteArray())
-        add("$mark films/old", "$mark clip.mp4", Random(1).nextBytes(3_000_000))
+        add("$mark films/old", "$mark clip.mp4", Random(1).nextBytes(2_200_000))
         add("", "$mark data.zip", Random(2).nextBytes(1_300_000))
         for ((i, n) in listOf(0, 1, 2047, 2048, 65_536, (1 shl 20) - 1, 1 shl 20, (1 shl 20) + 1, (1 shl 20) + (1 shl 18) + 1).withIndex()) add("$mark sizes", "$mark $n.bin", Random(10 + i).nextBytes(n))
         app.settings.treeUri = Uri.parse("content://com.android.externalstorage.documents/tree/primary%3Aclean")
@@ -109,7 +110,7 @@ class CleanCloseTest {
     private fun sha(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).toList()
 
     /** Every stored file as it is on the disk: name, time and exact bytes. */
-    private fun stored() = dir.walkTopDown().filter { it.isFile }.associate { it.relativeTo(dir).path to (it.lastModified() to sha(it.readBytes())) }
+    private fun stored() = dir.walkTopDown().filter { it.isFile }.associate { it.relativeTo(dir).path to (it.lastModified() to sum(it.inputStream())) }
 
     private fun reopen(): Vault {
         val nv = Vault.openWithKeys(FileBlobStore(dir), app.settings.openWithPin("1234")!!.keys, app.settings.readCache())
@@ -117,7 +118,14 @@ class CleanCloseTest {
         return nv
     }
 
-    private fun content(vault: Vault, path: String) = ByteArrayOutputStream().also { vault.exportTo(vault.entry(path)!!, it) }.toByteArray()
+    private class Sum : java.io.OutputStream() {
+        val d: MessageDigest = MessageDigest.getInstance("SHA-256")
+        override fun write(b: Int) = d.update(b.toByte())
+        override fun write(b: ByteArray, off: Int, len: Int) = d.update(b, off, len)
+    }
+
+    private fun content(vault: Vault, path: String): List<Byte> = Sum().also { vault.exportTo(vault.entry(path)!!, it) }.d.digest().toList()
+    private fun sum(i: java.io.InputStream): List<Byte> = Sum().also { o -> i.use { it.copyTo(o) } }.d.digest().toList()
 
     /** The app's own files (outside the test vault) that hold the mark in their name or, as text, in their content. */
     private fun tracesInTheApp(): List<String> {
@@ -157,14 +165,12 @@ class CleanCloseTest {
         var cur = v
         for (round in 1..20) {
             for (e in cur.descendants("").filter { Thumbs.canHave(it) && it.name.endsWith(".jpg") }) assertNotNull(Thumbs.get(cur, e))
-            val clip = cur.entry("$mark films/old/$mark clip.mp4")!!
-            val u = VaultProvider.addressFor(cur, clip)
-            ctx.contentResolver.openInputStream(u)!!.use { assertEquals(sha(made["$mark films/old/$mark clip.mp4"]!!), sha(it.readBytes())) }
+            val e0 = cur.entry(clip)!!
+            assertEquals(made[clip], sum(ctx.contentResolver.openInputStream(VaultProvider.addressFor(cur, e0))!!))
             inst.runOnMainSync { app.lock() }
             settle()
             assertEquals("cache after lock $round", 0, ctx.cacheDir.list()!!.size)
             assertFalse(File(ctx.noBackupFilesDir, "index.tmp").exists())
-            assertNull(Thumbs.cached(clip))
             for (e in cur.descendants("").filter { Thumbs.canHave(it) }) assertNull("a picture stayed in memory", Thumbs.cached(e))
             cur = reopen()
         }
@@ -175,7 +181,7 @@ class CleanCloseTest {
         // And everything opens as it was, also with the recovery code alone.
         val r = Vault.openWithCode(FileBlobStore(dir), code)
         assertEquals(made.keys, r.descendants("").filter { !it.isDir }.map { it.path }.toSet())
-        for ((p, b) in made) assertArrayEquals(p, b, content(r, p))
+        for ((p, b) in made) assertEquals(p, b, content(r, p))
     }
 
     /** A picture that was still being made when Vault locked is not kept. */
@@ -189,7 +195,7 @@ class CleanCloseTest {
     // ------------------------------------------------------------ what other apps get
 
     @Test fun otherApps_getAnAddressAndANameThatSayNothing_andLoseItAtLock() {
-        val path = "$mark films/old/$mark clip.mp4"
+        val path = clip
         val u = VaultProvider.addressFor(v, v.entry(path)!!)
         assertFalse(Uri.decode(u.toString()).contains(mark))
         assertFalse(Uri.decode(u.toString()).contains("films"))
@@ -199,15 +205,15 @@ class CleanCloseTest {
         ctx.contentResolver.query(u, null, null, null, null)!!.use { c ->
             assertTrue(c.moveToFirst())
             for (i in 0 until c.columnCount) assertFalse("${c.getColumnName(i)} says ${c.getString(i)}", c.getString(i).orEmpty().contains(mark))
-            assertEquals("Video.mp4", c.getString(c.getColumnIndex("_display_name")))
-            assertEquals(3_000_000L, c.getLong(c.getColumnIndex("_size")))
+            assertTrue(c.getString(c.getColumnIndex("_display_name")), Regex("Video [0-9a-f]{4}\\.mp4").matches(c.getString(c.getColumnIndex("_display_name"))))
+            assertEquals(2_200_000L, c.getLong(c.getColumnIndex("_size")))
         }
         for (m in listOf("w", "wt", "rw", "wa")) try { ctx.contentResolver.openFileDescriptor(u, m)!!.close(); fail("opened with $m") } catch (_: Exception) {}
         for (op in listOf<() -> Unit>(
             { DocumentsContract.deleteDocument(ctx.contentResolver, u) },
             { DocumentsContract.renameDocument(ctx.contentResolver, u, "x.mp4") },
         )) runCatching { op() }
-        assertArrayEquals(made[path], content(v, path))
+        assertEquals(made[path], content(v, path))
         // Being read while Vault locks: nothing more comes, and the address is dead, also after the next unlock.
         val pfd = ctx.contentResolver.openFileDescriptor(u, "r")!!
         inst.runOnMainSync { app.lock() }
@@ -217,7 +223,7 @@ class CleanCloseTest {
         val nv = reopen()
         try { ctx.contentResolver.openFileDescriptor(u, "r")!!.close(); fail("the old address still opens") } catch (_: java.io.FileNotFoundException) {}
         assertEquals(u, VaultProvider.addressFor(nv, nv.entry(path)!!))
-        ctx.contentResolver.openInputStream(u)!!.use { assertEquals(sha(made[path]!!), sha(it.readBytes())) }
+        assertEquals(made[path], sum(ctx.contentResolver.openInputStream(u)!!))
     }
 
     // ------------------------------------------------------------ closing and leaving
@@ -279,25 +285,51 @@ class CleanCloseTest {
 
     @Test fun aHalfWrittenCopyOutside_isRemovedAtTheNextStart_andNothingElse() {
         val base = TestTreeProvider.base(ctx).apply { deleteRecursively(); mkdirs() }
-        val tree = DocumentsContract.buildTreeDocumentUri(TestTreeProvider.AUTHORITY, TestTreeProvider.ROOT_ID)
-        val root = DocumentsContract.buildDocumentUriUsingTree(tree, TestTreeProvider.ROOT_ID)
+        // The vault in one folder, the copies going to another.
+        File(base, "V").mkdirs(); File(base, "Out").mkdirs()
+        fun tree(n: String) = DocumentsContract.buildTreeDocumentUri(TestTreeProvider.AUTHORITY, "${TestTreeProvider.ROOT_ID}/$n")
+        app.settings.treeUri = tree("V")
+        val vv = Vault.create(SafBlobStore(ctx.contentResolver, tree("V")), code)
+        val e = vv.importStream("", "$mark a.txt", ByteArrayInputStream("$mark whole".toByteArray()), -1, 0)
+        val out = tree("Out")
+        val o = File(base, "Out")
+        val root = DocumentsContract.buildDocumentUriUsingTree(out, "${TestTreeProvider.ROOT_ID}/Out")
         fun make(n: String): Uri = DocumentsContract.createDocument(ctx.contentResolver, root, "application/octet-stream", n)!!
-        val parts = Traces.Parts(ctx, tree, app.settings.treeUri)
-        val cut = Traces.newPartName(); val named = Traces.newPartName()
-        val d1 = make(cut); parts.writing(d1, cut); File(base, cut).writeText("$mark half")
+        val parts = Traces.Parts(ctx, out, app.settings.treeUri)
+        val cut = Traces.newPartName(); val named = Traces.newPartName(); val last = Traces.newPartName()
+        val d1 = make(cut); parts.writing(d1, cut, e.blob!!); File(o, cut).writeText("$mark half")
         // Finished and given its real name, but killed before the note went: it must stay.
-        val d2 = make(named); parts.writing(d2, named); File(base, named).writeText("$mark whole")
+        val d2 = make(named); parts.writing(d2, named, e.blob!!); File(o, named).writeText("$mark whole")
         DocumentsContract.renameDocument(ctx.contentResolver, d2, "real.txt")
+        // The vault no longer has the file this one was made from (a power cut can undo the last steps of a move): it stays.
+        val d3 = make(last); parts.writing(d3, last, "0123456789abcdef0123"); File(o, last).writeText("the only copy")
         // Tj's own file with a like name, and one a note never may name.
-        val other = Traces.newPartName(); File(base, other).writeText("Tj's")
-        val real = make("mine.txt"); parts.writing(real, "mine.txt"); File(base, "mine.txt").writeText("Tj's")
+        val other = Traces.newPartName(); File(o, other).writeText("Tj's")
+        val real = make("mine.txt"); parts.writing(real, "mine.txt", e.blob!!); File(o, "mine.txt").writeText("Tj's")
+        val before = File(base, "V").walkTopDown().filter { it.isFile }.associate { it.path to sum(it.inputStream()) }
         Traces.removeParts(ctx)
-        assertFalse("the half-written copy is gone", File(base, cut).exists())
-        assertEquals("$mark whole", File(base, "real.txt").readText())
-        assertEquals("Tj's", File(base, other).readText())
-        assertEquals("Tj's", File(base, "mine.txt").readText())
+        assertFalse("the half-written copy is gone", File(o, cut).exists())
+        assertEquals("$mark whole", File(o, "real.txt").readText())
+        assertEquals("the only copy", File(o, last).readText())
+        assertEquals("Tj's", File(o, other).readText())
+        assertEquals("Tj's", File(o, "mine.txt").readText())
+        assertEquals(before, File(base, "V").walkTopDown().filter { it.isFile }.associate { it.path to sum(it.inputStream()) })
+        assertEquals("only the note of the file that stays", 1, com.tjshea.vault.core.PartList(File(ctx.noBackupFilesDir, "parts")).all().size)
         base.deleteRecursively()
         File(ctx.noBackupFilesDir, "parts").delete()
+    }
+
+    /** A file whose move was stopped half-way is not counted as moved (Tj might delete the original). */
+    @Test fun aStoppedMoveIn_isNotCountedAsDone() {
+        val base = TestTreeProvider.base(ctx).apply { deleteRecursively(); mkdirs() }
+        File(base, "big.bin").writeBytes(Random(5).nextBytes(2_000_000))
+        val job = Job("in")
+        Thread { while (job.doneBytes == 0L) Thread.yield(); job.cancelled = true }.start()
+        Transfers(ctx.contentResolver, v, null).importUris(listOf(DocumentsContract.buildDocumentUri(TestTreeProvider.AUTHORITY, "${TestTreeProvider.ROOT_ID}/big.bin")), "", true, job)
+        assertTrue(File(base, "big.bin").isFile)
+        assertNull(v.entry("big.bin"))
+        assertEquals(0, job.doneItems)
+        base.deleteRecursively()
     }
 
     @Test fun movingOut_leavesNoNoteAndNoHalfCopy_whenItEndsOrIsStopped() {
@@ -308,8 +340,8 @@ class CleanCloseTest {
         Transfers(ctx.contentResolver, v, null).export(listOf("$mark photos", "$mark data.zip"), tree, false, job, parts)
         parts.close()
         assertEquals(job.failed.toString(), 0, job.failed.size)
-        assertArrayEquals(made["$mark data.zip"], File(base, "$mark data.zip").readBytes())
-        assertArrayEquals(made["$mark photos/$mark 3.jpg"], File(base, "$mark photos/$mark 3.jpg").readBytes())
+        assertEquals(made["$mark data.zip"], sum(File(base, "$mark data.zip").inputStream()))
+        assertEquals(made["$mark photos/$mark 3.jpg"], sum(File(base, "$mark photos/$mark 3.jpg").inputStream()))
         assertFalse(File(ctx.noBackupFilesDir, "parts").exists())
         // Stopped in the middle (Vault locks): the vault keeps the file, the half copy goes at once.
         base.deleteRecursively(); base.mkdirs()
@@ -320,7 +352,7 @@ class CleanCloseTest {
         p2.close()
         assertEquals(0, base.walkTopDown().count { it.isFile })
         assertFalse(File(ctx.noBackupFilesDir, "parts").exists())
-        assertArrayEquals(made["$mark films/old/$mark clip.mp4"], content(v, "$mark films/old/$mark clip.mp4"))
+        assertEquals(made[clip], content(v, clip))
         base.deleteRecursively()
     }
 
@@ -380,18 +412,48 @@ class CleanCloseTest {
         inst.uiAutomation.executeShellCommand("logcat -c").close()
         tap("$mark films"); inst.waitForIdleSync(); tap("old"); inst.waitForIdleSync(); tap("$mark clip.mp4")
         fun log() = java.io.FileInputStream(inst.uiAutomation.executeShellCommand("logcat -d -s TestPlayer").fileDescriptor).use { String(it.readBytes()) }
-        val want = sha(made["$mark films/old/$mark clip.mp4"]!!).joinToString("") { "%02x".format(it) }
+        val want = made[clip]!!.joinToString("") { "%02x".format(it) }
         val end = System.currentTimeMillis() + 20_000
         var l = log()
         while ("sha256=" !in l && System.currentTimeMillis() < end) { Thread.sleep(300); l = log() }
         assertTrue(l, "sha256=$want" in l)
-        assertTrue(l, "name=Video.mp4" in l)
+        assertTrue(l, Regex("name=Video [0-9a-f]{4}\\.mp4").containsMatchIn(l))
         assertFalse(l, mark in l)
         assertNotNull("still open while the player plays", app.vault)
     }
 
+    /** Only a real ending is passed on; a name with a dot in it is not. */
+    @Test fun aNameWithADot_isNotPassedOnAsAnEnding() {
+        val e = v.importStream("", "Dr. $mark results", ByteArrayInputStream(ByteArray(10)), 10, 0)
+        val u = VaultProvider.addressFor(v, e)
+        assertFalse(Uri.decode(u.toString()).contains("zebra"))
+        ctx.contentResolver.query(u, null, null, null, null)!!.use { c -> c.moveToFirst(); assertTrue(Regex("File [0-9a-f]{4}").matches(c.getString(c.getColumnIndex("_display_name")))) }
+        for ((n, x) in mapOf("a.vob" to "vob", "a.JPG" to "jpg", "a.nfo" to "nfo", "a.b c" to "", "noending" to "", "a.docx" to "docx", "a.secretword" to "")) assertEquals(x, Files.knownExt(n))
+    }
+
+    /** Tj types the PIN and leaves before the vault is open: it does not stay open behind their back. */
+    @Test fun leavingWhileItOpens_locksItAgain() {
+        inst.runOnMainSync { app.lock() }
+        settle()
+        assertFalse(app.onScreen)
+        val said = java.util.concurrent.LinkedBlockingQueue<String>()
+        inst.runOnMainSync { Unlock.withPin("1234") { said.add(it ?: "open") } }
+        assertNotNull(said.poll(20, TimeUnit.SECONDS))
+        settle()
+        assertNull(app.vault)
+    }
+
+    /** Android's list of apps closed without a choice: leaving Vault after that locks as always. */
+    @Test fun afterTheListOfAppsIsClosed_leavingLocks() {
+        app.settings.lockDelayMs = 60_000L
+        val m = startMain()
+        inst.runOnMainSync { app.externalLaunch = true; inst.callActivityOnPause(m); inst.callActivityOnResume(m) }
+        waitFor("the reset") { !app.externalLaunch }
+        assertNotNull(app.vault)
+    }
+
     @Test fun everyKindOfFile_hasOneGroup() {
-        val want = mapOf("a.mp4" to "VIDEO", "a.MKV" to "VIDEO", "a.webm" to "VIDEO", "a.avi" to "VIDEO", "a.ts" to "VIDEO", "a.mp3" to "AUDIO", "a.flac" to "AUDIO",
+        val want = mapOf("a.mp4" to "VIDEO", "a.MKV" to "VIDEO", "a.webm" to "VIDEO", "a.avi" to "VIDEO", "a.ts" to "VIDEO", "a.vob" to "VIDEO", "a.rmvb" to "VIDEO", "a.divx" to "VIDEO", "a.m2ts" to "VIDEO", "a.flv" to "VIDEO", "a.wmv" to "VIDEO", "a.3gp" to "VIDEO", "a.mpg" to "VIDEO", "a.mp3" to "AUDIO", "a.flac" to "AUDIO",
             "a.jpg" to "IMAGE", "a.png" to "IMAGE", "a.heic" to "IMAGE", "a.pdf" to "PDF", "a.txt" to "TEXT", "a.csv" to "TEXT", "a.json" to "TEXT",
             "a.docx" to "OFFICE", "a.xlsx" to "OFFICE", "a.ppt" to "OFFICE", "a.epub" to "BOOK", "a.cbz" to "BOOK", "a.zip" to "ARCHIVE", "a.7z" to "ARCHIVE",
             "a.apk" to "OTHER", "a.xyz" to "OTHER", "noending" to "OTHER")

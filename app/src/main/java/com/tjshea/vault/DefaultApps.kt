@@ -21,23 +21,26 @@ import com.tjshea.vault.core.Entry
  */
 object DefaultApps {
     /**
-     * A kind of file with one choice. [types] are the types an app is looked up by (the first also stands in when an
-     * app does not know a file's exact type); [own] is true when Vault has a viewer for it.
+     * A kind of file with one choice. [types] are the types an app is looked up by, each with an ending of that kind (some
+     * apps go by the ending); [own] is true when Vault has a viewer for it. [look] is true for what is only looked at or
+     * listened to: that app's screen is left out of the recent apps (see [intentFor]).
      */
-    enum class Group(val label: String, val icon: Int, val own: Boolean, vararg val types: String) {
-        VIDEO("Videos", R.drawable.ic_movie, true, "video/*", "video/mp4", "video/x-matroska"),
-        AUDIO("Music and sound", R.drawable.ic_music, true, "audio/*", "audio/mpeg"),
-        IMAGE("Pictures", R.drawable.ic_image, true, "image/*", "image/jpeg"),
-        PDF("PDF files", R.drawable.ic_doc, true, "application/pdf"),
-        TEXT("Text files", R.drawable.ic_doc, true, "text/plain"),
-        OFFICE("Word, Excel and slides", R.drawable.ic_doc, false,
-            "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            "application/vnd.ms-powerpoint", "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            "application/vnd.oasis.opendocument.text", "application/rtf"),
-        BOOK("E-books and comics", R.drawable.ic_doc, false, "application/epub+zip", "application/x-mobipocket-ebook", "application/x-cbz", "application/vnd.comicbook+zip"),
-        ARCHIVE("Zip and other archives", R.drawable.ic_archive, false, "application/zip", "application/x-7z-compressed", "application/rar", "application/x-rar-compressed"),
-        OTHER("All other files", R.drawable.ic_file, false, "application/octet-stream"),
+    enum class Group(val label: String, val icon: Int, val own: Boolean, val look: Boolean, vararg val types: Pair<String, String>) {
+        VIDEO("Videos", R.drawable.ic_movie, true, true, "video/*" to "mp4", "video/mp4" to "mp4", "video/x-matroska" to "mkv"),
+        AUDIO("Music and sound", R.drawable.ic_music, true, true, "audio/*" to "mp3", "audio/mpeg" to "mp3"),
+        IMAGE("Pictures", R.drawable.ic_image, true, true, "image/*" to "jpg", "image/jpeg" to "jpg"),
+        PDF("PDF files", R.drawable.ic_doc, true, true, "application/pdf" to "pdf"),
+        TEXT("Text files", R.drawable.ic_doc, true, false, "text/plain" to "txt"),
+        OFFICE("Word, Excel and slides", R.drawable.ic_doc, false, false,
+            "application/msword" to "doc", "application/vnd.openxmlformats-officedocument.wordprocessingml.document" to "docx",
+            "application/vnd.ms-excel" to "xls", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" to "xlsx",
+            "application/vnd.ms-powerpoint" to "ppt", "application/vnd.openxmlformats-officedocument.presentationml.presentation" to "pptx",
+            "application/vnd.oasis.opendocument.text" to "odt", "application/rtf" to "rtf"),
+        BOOK("E-books and comics", R.drawable.ic_doc, false, true, "application/epub+zip" to "epub", "application/x-mobipocket-ebook" to "mobi",
+            "application/x-cbz" to "cbz", "application/vnd.comicbook+zip" to "cbz", "application/x-cbr" to "cbr", "application/vnd.comicbook-rar" to "cbr"),
+        ARCHIVE("Zip and other archives", R.drawable.ic_archive, false, false, "application/zip" to "zip", "application/x-7z-compressed" to "7z",
+            "application/rar" to "rar", "application/x-rar-compressed" to "rar"),
+        OTHER("All other files", R.drawable.ic_file, false, false, "application/octet-stream" to "bin"),
     }
 
     /** What is kept in the settings for "ask me each time"; an app is kept as its component. */
@@ -46,8 +49,23 @@ object DefaultApps {
     private val office = setOf("doc", "docx", "odt", "rtf", "xls", "xlsx", "ods", "ppt", "pptx", "odp")
     private val book = setOf("epub", "mobi", "azw3", "cbz", "cbr", "fb2", "djvu")
 
-    fun groupOf(name: String): Group {
+    /** Films and sound that Android's own list of endings does not know (it takes them for unknown files). */
+    private val film = setOf("vob", "divx", "xvid", "rmvb", "rm", "ogm", "tp", "trp", "amv", "mxf", "m2v", "f4v", "m2t", "m2ts", "mts", "mp4v", "mpv", "flv", "wmv", "asf", "3g2")
+    private val sound = setOf("ape", "wv", "mka", "tta", "dsf", "dff", "mpc", "ac3", "dts", "opus")
+
+    /** True when [ext] is an ending this file goes by. */
+    fun knows(ext: String): Boolean = ext in film || ext in sound || ext in office || ext in book
+
+    /** The type another app is asked by to open [name]. */
+    private fun typeOf(name: String): String {
         val m = Files.mime(name)
+        if (m != "application/octet-stream") return m
+        val x = Files.ext(name)
+        return if (x in film) "video/*" else if (x in sound) "audio/*" else m
+    }
+
+    fun groupOf(name: String): Group {
+        val m = typeOf(name)
         val x = Files.ext(name)
         return when {
             m.startsWith("image/") && x != "djvu" -> Group.IMAGE
@@ -81,22 +99,25 @@ object DefaultApps {
     /** Vault's own viewer when it has one for [e], else whatever Android opens it with. */
     private fun usual(a: Activity, e: Entry, siblings: List<String>) {
         if (ViewerActivity.modeOf(e.name) != null) a.startActivity(ViewerActivity.intent(a, e.path, siblings))
-        else intentFor(e, Files.mime(e.name))?.let { launch(a, it, e) }
+        else intentFor(e, typeOf(e.name))?.let { launch(a, it, e) }
     }
 
     /** "Open with": Android's list of the apps that open [e]. */
     fun ask(a: Activity, e: Entry) {
-        intentFor(e, Files.mime(e.name))?.let { launch(a, Intent.createChooser(it, "Open with"), e) }
+        intentFor(e, typeOf(e.name))?.let { launch(a, Intent.createChooser(it, "Open with"), e) }
     }
 
     /**
-     * To open [e] in another app: read only, by an address and a name that say nothing about it, in a task of its own
-     * that Android leaves out of the recent apps (its picture there would show the file).
+     * To open [e] in another app: read only, by an address and a name that say nothing about it, and in a task of its own.
+     * For what is only looked at or listened to, Android leaves that task out of the recent apps, where its picture
+     * would show the file. Not for documents and the like: Android closes such a task once Tj goes on to other apps,
+     * and something typed there would be lost with it.
      */
     private fun intentFor(e: Entry, type: String): Intent? {
         val v = VaultApp.app.vault ?: return null
         return Intent(Intent.ACTION_VIEW).setDataAndType(VaultProvider.addressFor(v, e), type)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            .addFlags(if (groupOf(e.name).look) Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS else 0)
     }
 
     private fun launch(a: Activity, i: Intent, e: Entry) {
@@ -113,8 +134,11 @@ object DefaultApps {
     /** Opens [e] in the app [choice]; false when that app is gone or does not take this kind of file. */
     private fun openIn(a: Activity, e: Entry, g: Group, choice: String): Boolean {
         val c = ComponentName.unflattenFromString(choice) ?: return false
-        // The file's own type first; an app that does not know it (an odd video type) gets the general one.
-        val type = listOf(Files.mime(e.name), g.types[0]).firstOrNull { takes(a, c, it) } ?: return false
+        // The file's own type first; an app that does not know it (an odd kind of video, or of plain text) gets the general
+        // one. Never for documents, books and archives: there another type means another kind of file.
+        val general = g.types[0].first.takeIf { it.endsWith("*") || g == Group.TEXT || g == Group.OTHER }
+        val x = Files.knownExt(e.name)
+        val type = listOfNotNull(typeOf(e.name), general).firstOrNull { takes(a, c, it, x) } ?: return false
         val i = intentFor(e, type)?.setComponent(c) ?: return true
         VaultApp.app.externalLaunch = true
         return try {
@@ -130,13 +154,12 @@ object DefaultApps {
 
     private class App(val component: String, val name: String, val icon: Drawable?)
 
-    /** An address like the ones [VaultProvider.addressFor] makes, only to look apps up by. */
-    private val sample: Uri = Uri.parse("content://${VaultProvider.AUTHORITY}/document/o%3A0")
+    /** To look apps up by: an address like the ones [VaultProvider.addressFor] makes, with the ending [ext]. */
+    private fun view(type: String, ext: String) = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(Uri.parse("content://${VaultProvider.AUTHORITY}/document/o%3A0" + if (ext.isEmpty()) "" else ".$ext"), type)
 
-    private fun view(type: String) = Intent(Intent.ACTION_VIEW).setDataAndType(sample, type)
-
-    private fun takes(a: Activity, c: ComponentName, type: String): Boolean = runCatching {
-        a.packageManager.queryIntentActivities(view(type).setPackage(c.packageName), 0).any { it.activityInfo.name == c.className }
+    private fun takes(a: Activity, c: ComponentName, type: String, ext: String): Boolean = runCatching {
+        a.packageManager.queryIntentActivities(view(type, ext).setPackage(c.packageName), 0).any { it.activityInfo.name == c.className }
     }.getOrDefault(false)
 
     private fun installed(a: Activity, choice: String): Boolean = runCatching {
@@ -147,7 +170,7 @@ object DefaultApps {
     private fun appsFor(a: Activity, g: Group): List<App> {
         val pm = a.packageManager
         val seen = LinkedHashMap<String, App>()
-        for (t in g.types) for (r in runCatching { pm.queryIntentActivities(view(t), PackageManager.MATCH_DEFAULT_ONLY) }.getOrDefault(emptyList())) {
+        for ((t, x) in g.types) for (r in runCatching { pm.queryIntentActivities(view(t, x), PackageManager.MATCH_DEFAULT_ONLY) }.getOrDefault(emptyList())) {
             val ai = r.activityInfo
             if (!ai.exported || ai.packageName == a.packageName || (ai.permission != null && a.checkSelfPermission(ai.permission) != PackageManager.PERMISSION_GRANTED)) continue
             val c = ComponentName(ai.packageName, ai.name).flattenToShortString()
@@ -217,7 +240,7 @@ object DefaultApps {
             rows.add(Row(usualName(g), if (g.own) "Nothing leaves Vault" else "It asks, or uses the app you set in Android", tinted(a, R.drawable.ic_lock).takeIf { g.own } ?: tinted(a, g.icon), now == null))
             rows.add(Row("Ask me each time", "", tinted(a, R.drawable.ic_more), now == ASK))
             for (x in apps) rows.add(Row(x.name, "", x.icon ?: tinted(a, g.icon), now == x.component))
-            Ui.dialog(a).setTitle("Open ${g.label.replaceFirstChar { c -> if (g == Group.PDF) c else c.lowercaseChar() }} with")
+            Ui.dialog(a).setTitle("${g.label} open with")
                 .setAdapter(Rows(a, rows)) { _, w ->
                     when (w) {
                         0 -> s.setOpener(g.name, null, null)

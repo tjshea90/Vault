@@ -30,7 +30,8 @@ object Unlock {
                             "Use Forgot PIN to choose the folder again with your recovery code."
                     } else {
                         val v = Vault.openWithKeys(Stores.open(app, tree), secrets.keys, s.readCache())
-                        app.main.post { app.unlocked(v) }
+                        // Tj may have left, or turned the screen off, while it was opening: then it is locked again at once.
+                        app.main.post { app.unlocked(v); if (!app.onScreen) app.lock() }
                         null
                     }
                 }
@@ -41,7 +42,7 @@ object Unlock {
             } catch (e: Throwable) {
                 "Could not open the vault: ${e.message}"
             }
-            app.main.post { done(msg) }
+            app.main.post { done(if (msg == null && app.vault == null) "Vault was left while it was opening. Type your PIN again." else msg) }
         }
     }
 

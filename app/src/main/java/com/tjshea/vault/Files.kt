@@ -31,6 +31,14 @@ object Files {
         return if (dot <= 0 || dot == name.length - 1) "" else name.substring(dot + 1).lowercase(Locale.ROOT)
     }
 
+    /** The ending of [name] when it is one that stands for a kind of file; "" for anything else ("Dr. Smith results" has none). */
+    fun knownExt(name: String): String {
+        val e = ext(name)
+        val known = e.length <= 8 && e.all { it in 'a'..'z' || it in '0'..'9' } &&
+            (e in docExt || e in archiveExt || e in extraMime || DefaultApps.knows(e) || ViewerActivity.knowsText(e) || MimeTypeMap.getSingleton().hasExtension(e))
+        return if (known) e else ""
+    }
+
     fun mime(name: String): String {
         val e = ext(name)
         if (e.isEmpty()) return "application/octet-stream"

@@ -94,7 +94,7 @@ object Stores {
     }
 
     /** True when files can really be written in [dir] with plain paths (a test file is made and removed). */
-    private fun writable(dir: File): Boolean = runCatching {
+    fun writable(dir: File): Boolean = runCatching {
         val t = File(dir, ".w-" + System.nanoTime())
         val ok = t.createNewFile()
         t.delete()

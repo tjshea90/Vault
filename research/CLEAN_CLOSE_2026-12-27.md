@@ -31,6 +31,32 @@ system picker (that way has to show real names).
 - Default apps: one choice per kind of file (`DefaultApps.kt`), kept as component + label in the settings.
   A missing app, or one that does not take the file, falls back to the usual way with a message.
 
+## Independent review (2026-12-28, fresh agent, Opus at max effort) and what was done
+Every finding was checked in the code before it was fixed. Numbers as in the review.
+1. A power cut right after "Move out" with the vault on an SD card could leave only the hidden `.vault-part-` copy, which the next
+   start then deleted (proven by the reviewer on ext4 images). Fixed twice over: the renamed copy is synced before the vault's
+   goes (`Transfers.syncToDisk`), and a half copy is only ever deleted while the vault still has the file it was made from.
+2. A stopped move in was counted as done ("1 file now in Vault"; old fault). Fixed, and Share says that it stopped.
+3. Android closes a task that is left out of the recents once Tj goes on to another app; typing in it would be lost. Now only for
+   films, music, pictures, PDFs and books; documents, text, archives and other files keep a recents card.
+4. PIN typed, then Home or screen off before the vault was open: it stayed open (old). Locked at once now.
+5. Vault's own picker had no FLAG_SECURE and stayed after the lock (old). Fixed.
+6. Half copies on places without a plain path (SD card on Android 10, the Downloads place) were never removed. The permission for the
+   picked folder is kept until the move is over there.
+7. "Dr. Smith results" was passed on as an ending. Only known endings are passed on; each file gets a short code in its plain name.
+8. Android's app list closed without a choice left Vault open for 15 minutes after leaving (old). Fixed.
+9. Share's windows and a pick that came back after the lock showed names over the PIN screen (old). Fixed; the pick waits for the PIN.
+10. A Word-only app got a spreadsheet as a Word file. The general type is only used for films, music, pictures, text and unknown files.
+11. vob, rmvb, divx and others were not videos on Android 10. They follow the choice for videos now.
+12. An app that is already open keeps its card in the recents: Vault can't change that (see results).
+13. Closing with the viewer on top locked only after the delay. Fixed (`closing`).
+14. Previews still queued at the lock are not made any more; the picker's previews are dropped too.
+15. The search text is out of the saved state; Vault's own player uses the plain address, so names stay out of the log.
+17. Folder kept after "Lock now"; Back at the top closes Vault on Android 12+ too; only readers of the open vault keep it open; apps that go
+    by the ending are listed; "Make Vault faster?" is never shown twice.
+Not changed: the viewer's file list in its intent (system memory only, gone when Vault locks); permissions other apps keep for files Tj picked
+through the system picker (taking them back could cost an unsaved edit).
+
 ## Steps
 - [x] Read the code, list the traces
 - [x] Code: Wipe, Traces, Thumbs in memory, opaque addresses, dialogs, lock on close
@@ -38,7 +64,7 @@ system picker (that way has to show real names).
 - [x] Type check and JVM tests here
 - [ ] Device tests (CleanCloseTest) and a shell test with real swipes, kills, restart, VLC, update over 1.1.1
 - [ ] Before and after: start, open, memory
-- [ ] Independent review; check each finding in the code
+- [x] Independent review; check each finding in the code; fixed (above)
 - [ ] README, CHECKPOINT, HANDOFF; merge to main; tag v1.2.0; check the release
 
 ## Results

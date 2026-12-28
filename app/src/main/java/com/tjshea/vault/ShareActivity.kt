@@ -15,6 +15,13 @@ import android.view.WindowManager
 class ShareActivity : Activity() {
     private val app get() = VaultApp.app
     private var uris: List<Uri> = emptyList()
+    private var result: android.app.AlertDialog? = null
+    private var lockListener: (() -> Unit)? = null
+
+    override fun onDestroy() {
+        lockListener?.let { app.removeLockListener(it) }
+        super.onDestroy()
+    }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -73,6 +80,10 @@ class ShareActivity : Activity() {
             }
         }
         app.main.post(tick)
+        // Vault locks (Tj left, or the screen went off): the names go from the screen, and the move is stopped.
+        val onLock: () -> Unit = { runCatching { p.dialog.dismiss() }; result?.let { runCatching { it.dismiss() }; finish() } }
+        app.addLockListener(onLock)
+        lockListener = onLock
         app.jobs.execute {
             val t = Transfers(contentResolver, v, app.settings.treeUri, Stores.hasFileAccess(this))
             app.running.add(job)
@@ -84,13 +95,15 @@ class ShareActivity : Activity() {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 val ok = job.doneItems - job.failed.size
                 val lines = ArrayList<String>()
+                if (job.cancelled) lines.add("Stopped. Files that were not moved yet are still where they were.")
                 err?.let { lines.add(it.message ?: "Something went wrong") }
                 if (job.kept.size == ok && ok > 0) lines.add("The app you shared from only gave Vault a copy, so the original is still there. Delete it in that app (in File Manager+: long-press, Delete).")
                 else if (job.kept.isNotEmpty()) lines.add("Still to delete in the other app:\n" + job.kept.take(15).joinToString("\n") { "• $it" })
                 if (job.failed.isNotEmpty()) lines.add("Not moved:\n" + job.failed.take(15).joinToString("\n") { "• $it" })
                 val head = "${if (ok == 1) "1 file" else "$ok files"} now in Vault"
                 if (lines.isEmpty()) { toast(head); finish() }
-                else Ui.dialog(this).setTitle(head).setMessage(lines.joinToString("\n\n"))
+                else if (app.vault == null) { toast(if (job.cancelled) "Stopped: $head, ${uris.size - ok} not moved" else head); finish() }
+                else result = Ui.dialog(this).setTitle(head).setMessage(lines.joinToString("\n\n"))
                     .setPositiveButton("OK") { _, _ -> finish() }.setOnCancelListener { finish() }.show()
             }
         }

@@ -16,8 +16,8 @@ import java.io.File
  * say nothing (VaultProvider.addressFor). What is left to do here:
  *  - empty the app's private cache when Vault locks and when it starts (1.1.1 and older kept sealed pictures there);
  *  - remove a half-written copy that a move out of Vault left behind when it was cut off (the app was killed).
- * This never gets a path of the vault: the cache folder comes from Android, and a half-written copy counts only while
- * it still has the temporary name Vault gave it. At that point the vault still holds the file itself.
+ * This never deletes in the vault: the cache folder comes from Android, and a half-written copy counts only while it
+ * still has the temporary name Vault gave it and the vault still has the file it was made from.
  */
 object Traces {
     private const val PARTS = "parts"
@@ -37,23 +37,25 @@ object Traces {
 
     /**
      * Notes the half-written copies of one move out ([tree] is the folder Tj picked) while they are being written, so
-     * the next start can remove one that a kill left behind. Where Vault has no direct access to the storage, the
-     * permission for the picked folder is kept until the move is over, else the next start could not reach it.
+     * the next start can remove one that a kill left behind. Where that folder cannot be written by its plain path (no
+     * access to the storage, an SD card on Android 10, the picker's Downloads place), the permission for it is kept
+     * until the move is over, else the next start could not reach it.
      */
     class Parts(private val c: Context, private val tree: Uri, vaultTree: Uri?) {
         private val cr = c.contentResolver
         private val list = list(c)
         private val lines = HashMap<Uri, String>()
+        private val byPath = Stores.hasFileAccess(c) && Stores.pathOf(tree)?.let { it.isDirectory && Stores.writable(it) } == true
         /** Kept only when it is not the vault's own folder and nothing else holds it already. */
-        private val kept: Boolean = !Stores.hasFileAccess(c) && tree != vaultTree &&
+        private val kept: Boolean = !byPath && tree != vaultTree &&
             runCatching { cr.persistedUriPermissions.none { it.uri == tree } }.getOrDefault(false) &&
             runCatching { cr.takePersistableUriPermission(tree, RW) }.isSuccess
 
-        /** Before anything is written into [doc], a new file named [name] (from [newPartName]). */
-        fun writing(doc: Uri, name: String) {
-            val path = if (Stores.hasFileAccess(c)) Stores.pathOfDoc(doc)?.path.orEmpty() else ""
-            val line = listOf(System.currentTimeMillis().toString(), name, doc.toString(), path, if (kept) tree.toString() else "").joinToString("\t")
-            if ('\n' in line || line.count { it == '\t' } != 4) return
+        /** Before anything is written into [doc], a new file named [name] (from [newPartName]), made from the stored file [blob]. */
+        fun writing(doc: Uri, name: String, blob: String) {
+            val path = if (byPath) Stores.pathOfDoc(doc)?.path.orEmpty() else ""
+            val line = listOf(System.currentTimeMillis().toString(), name, doc.toString(), path, if (kept) tree.toString() else "", blob).joinToString("\t")
+            if ('\n' in line || line.count { it == '\t' } != 5) return
             lines[doc] = line
             list.add(line)
         }
@@ -67,18 +69,27 @@ object Traces {
 
     private const val RW = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 
-    /** Removes what a killed move out left behind. Only at the start of the app, when no move can be running. */
+    /**
+     * Removes what a killed move out left behind. Only at the start of the app, when no move can be running. A copy is
+     * removed only while the vault still has the file it was made from, so that whatever a power cut kept or lost of the
+     * last steps of a move, this can never remove the only copy there is.
+     */
     fun removeParts(c: Context) {
         val list = list(c)
-        val vaultTree = VaultApp.app.settings.treeUri?.toString()
-        for (line in list.all()) {
+        val all = list.all()
+        if (all.isEmpty()) return
+        val vaultTree = VaultApp.app.settings.treeUri
+        val stored: Set<String> = runCatching { Stores.open(c, vaultTree!!).list().map { it.name }.toSet() }.getOrDefault(emptySet())
+        for (line in all) {
             val f = line.split('\t')
-            val ours = f.size == 5 && PART_NAME.matches(f[1])
-            val gone = !ours || runCatching { removePart(c, f[1], Uri.parse(f[2]), f[3]) }.getOrDefault(false)
+            val ours = f.size == 6 && PART_NAME.matches(f[1])
+            val done = !ours || (f[5] in stored && runCatching { removePart(c, f[1], Uri.parse(f[2]), f[3]) }.getOrDefault(false))
             val old = f[0].toLongOrNull()?.let { System.currentTimeMillis() - it > PART_AGE_MS } ?: true
-            if (!gone && !old) continue
+            if (!done && !old) continue
             list.remove(line)
-            if (ours && f[4].isNotEmpty() && f[4] != vaultTree) runCatching { c.contentResolver.releasePersistableUriPermission(Uri.parse(f[4]), RW) }
+            if (ours && f[4].isNotEmpty() && f[4] != vaultTree?.toString() && list.all().none { it.split('\t').getOrNull(4) == f[4] }) {
+                runCatching { c.contentResolver.releasePersistableUriPermission(Uri.parse(f[4]), RW) }
+            }
         }
     }
 
@@ -89,13 +100,17 @@ object Traces {
             if (f.name != name || !Stores.hasFileAccess(c) || f.parentFile?.isDirectory != true) return false
             return !f.exists() || (f.isFile && f.delete())
         }
-        val now = nameOf(c.contentResolver, doc) ?: return false
-        return if (now == name) DocumentsContract.deleteDocument(c.contentResolver, doc) else true
+        val cr = c.contentResolver
+        val now = nameOf(cr, doc)
+        // Not there: gone for good only when the folder it was in can be read.
+        if (now == null) return nameOf(cr, DocumentsContract.buildDocumentUriUsingTree(doc, DocumentsContract.getTreeDocumentId(doc))) != null
+        return if (now == name) DocumentsContract.deleteDocument(cr, doc) else true
     }
 
-    private fun nameOf(cr: ContentResolver, doc: Uri): String? =
+    private fun nameOf(cr: ContentResolver, doc: Uri): String? = runCatching {
         cr.query(doc, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { q ->
             val i = q.getColumnIndex(Document.COLUMN_DISPLAY_NAME)
             if (i >= 0 && q.moveToFirst()) q.getString(i) else null
         }
+    }.getOrNull()
 }

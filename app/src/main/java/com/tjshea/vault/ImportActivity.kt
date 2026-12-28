@@ -63,6 +63,7 @@ class ImportActivity : Activity() {
         private val thumbs = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
             override fun sizeOf(key: String, value: Bitmap) = value.byteCount
         }
+        fun forgetThumbs() = thumbs.evictAll()
         private val thumbPool = Executors.newSingleThreadExecutor { r -> Thread(r, "pick-thumbs").apply { priority = Thread.MIN_PRIORITY } }
     }
 
@@ -91,6 +92,10 @@ class ImportActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        // It shows what is about to be hidden: no picture of it in the recent apps, and gone when Vault locks.
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        if (app.vault == null) { finish(); return }
+        app.addLockListener(onLock)
         setContentView(R.layout.activity_import)
         val tb = findViewById<android.widget.Toolbar>(R.id.toolbar)
         setActionBar(tb)
@@ -132,7 +137,10 @@ class ImportActivity : Activity() {
         out.putStringArrayList("chosen", ArrayList(chosen))
     }
 
+    private val onLock: () -> Unit = { finish() }
+
     override fun onDestroy() {
+        app.removeLockListener(onLock)
         super.onDestroy()
         loader.shutdownNow()
     }

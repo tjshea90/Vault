@@ -53,6 +53,9 @@ class ViewerActivity : Activity() {
 
         private val textExt = setOf("txt", "md", "csv", "json", "xml", "log", "ini", "cfg", "conf", "yaml", "yml", "srt", "vtt", "html", "htm", "js", "css", "kt", "java", "py", "sh", "properties", "tsv", "nfo")
 
+        /** True for an ending the text viewer goes by. */
+        fun knowsText(ext: String): Boolean = ext in textExt
+
         /** Which built-in viewer opens [name], or null when another app has to. */
         fun modeOf(name: String): Mode? {
             val m = Files.mime(name)
@@ -139,7 +142,12 @@ class ViewerActivity : Activity() {
         work.shutdown()
     }
 
-    private fun uri(p: String): Uri = VaultProvider.uriOf(p)
+    /** The file's address without its name: Android's own player writes the address in the log when it cannot play it. */
+    private fun uri(p: String): Uri {
+        val v = app.vault
+        val e = v?.entry(p)
+        return if (v != null && e != null) VaultProvider.addressFor(v, e) else VaultProvider.uriOf("")
+    }
 
     private fun closeContent() {
         video?.stopPlayback(); video = null

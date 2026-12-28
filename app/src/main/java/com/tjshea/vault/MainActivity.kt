@@ -91,6 +91,8 @@ class MainActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setContentView(R.layout.activity_main)
         setActionBar(findViewById(R.id.toolbar))
+        // What is typed in the search stays out of the state Android saves.
+        findViewById<View>(R.id.toolbar).isSaveFromParentEnabled = false
 
         browser = findViewById(R.id.browser)
         grid = findViewById(R.id.grid)
@@ -154,22 +156,21 @@ class MainActivity : Activity() {
     /** Each time the vault is shown open: offer faster storage access once, and hide what was put in its folder. */
     private fun afterOpen() {
         if (!offerAccess()) checkInbox()
-        val held = heldReports.toList()
-        heldReports.clear()
+        val held = waiting.toList()
+        waiting.clear()
         for (r in held) r()
     }
 
     override fun onStop() {
-        // Android keeps the saved state: the folder goes in it sealed. Before super.onStop(), which may lock Vault.
-        app.vault?.let { dirSealed = settings.sealDir(it.keys, dir) }
         super.onStop()
         app.vault?.let { settings.setLastDir(it.keys, dir) }
     }
 
     /** Set when [dir] already holds where Tj was (from the saved state or the sealed setting). */
     private var dirKnown = false
-    /** Where Tj was, sealed with the vault's key, for the state Android saves and gives back. */
+    /** Where Tj is, sealed with the vault's key, for the state Android saves and gives back; and the folder it holds. */
     private var dirSealed: String? = null
+    private var dirInSeal: String? = null
 
     private fun restoreDir() {
         if (dirKnown) return
@@ -230,6 +231,7 @@ class MainActivity : Activity() {
     private fun refresh() {
         val v = app.vault ?: return
         if (!v.isDir(dir)) dir = parentOf(dir).let { p -> if (v.isDir(p)) p else "" }
+        if (dirKnown && dir != dirInSeal) { dirSealed = settings.sealDir(v.keys, dir); dirInSeal = dir }
         val q = query
         val before = items.map { it.path }
         items = if (!q.isNullOrBlank()) Files.sorted(v.search(q), settings.sort) else Files.sorted(v.children(dir), settings.sort)
@@ -463,6 +465,8 @@ class MainActivity : Activity() {
         super.onActivityResult(req, res, data)
         if (req == REQ_ACCESS) { app.externalLaunch = false; accessAnswered(); return }
         if (res != RESULT_OK || data == null) { pendingExport = null; return }
+        // Vault locked while the picker was open: what was picked waits for the PIN, and is asked about then.
+        if (app.vault == null) { waiting.add { onActivityResult(req, res, data) }; return }
         when (req) {
             REQ_PICK_IN -> {
                 val paths = data.getStringArrayListExtra(ImportActivity.EXTRA_PATHS).orEmpty().map { java.io.File(it) }
@@ -517,7 +521,8 @@ class MainActivity : Activity() {
     private fun offerAccess(): Boolean {
         if (settings.askedAccess || Stores.hasFileAccess(this) || !Stores.couldBeFaster(settings.treeUri)) return false
         // Asked once: noted when Tj answers, since the question goes away when Vault locks.
-        Ui.dialog(this).setTitle("Make Vault faster?")
+        if (accessAsk?.isShowing == true) return true
+        accessAsk = Ui.dialog(this).setTitle("Make Vault faster?")
             .setMessage("Let Vault use the tablet's files directly. Then you can add whole folders at once, files move in instantly instead of being copied, and everything opens faster.\n\nYour files stay hidden and scrambled as before.")
             .setPositiveButton("Allow") { _, _ -> settings.askedAccess = true; requestAccess() }
             .setNegativeButton("Not now") { _, _ -> settings.askedAccess = true; checkInbox() }
@@ -525,6 +530,8 @@ class MainActivity : Activity() {
             .show()
         return true
     }
+
+    private var accessAsk: android.app.AlertDialog? = null
 
     private fun requestAccess() {
         app.externalLaunch = true
@@ -680,11 +687,11 @@ class MainActivity : Activity() {
         if (lines.isEmpty()) { toast(head); return }
         val show = { Ui.message(this, head, lines.joinToString("\n\n")); Unit }
         // Vault locked meanwhile: the names wait for the PIN too.
-        if (app.vault == null) heldReports.add(show) else show()
+        if (app.vault == null) waiting.add(show) else show()
     }
 
-    /** What long jobs that ended after Vault locked still have to say. In memory only. */
-    private val heldReports = ArrayList<() -> Unit>()
+    /** What has to wait for the PIN: reports of long jobs that ended after Vault locked, and what was picked meanwhile. In memory only. */
+    private val waiting = ArrayList<() -> Unit>()
 
     // ------------------------------------------------------------ selection
 
@@ -929,18 +936,19 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ back
 
-    private fun canGoBack(): Boolean = app.vault != null && (query != null || dir.isNotEmpty())
-
+    /** One step back; at the top it closes Vault (from Android 12 on, Back would only put it in the background). */
     private fun goBack() {
         when {
+            mode != null -> mode?.finish()
             query != null -> searchItem?.collapseActionView()
             dir.isNotEmpty() -> go(parentOf(dir))
+            else -> finish()
         }
     }
 
     private fun updateBack() {
         if (Build.VERSION.SDK_INT < 33) return
-        val want = canGoBack()
+        val want = app.vault != null
         val cb = backCallback as OnBackInvokedCallback?
         if (want && cb == null) {
             val n = OnBackInvokedCallback { goBack() }
@@ -954,6 +962,6 @@ class MainActivity : Activity() {
 
     @Deprecated("Below Android 13")
     override fun onBackPressed() {
-        if (canGoBack()) goBack() else @Suppress("DEPRECATION") super.onBackPressed()
+        if (app.vault != null) goBack() else @Suppress("DEPRECATION") super.onBackPressed()
     }
 }

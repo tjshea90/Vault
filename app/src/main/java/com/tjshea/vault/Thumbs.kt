@@ -28,8 +28,11 @@ object Thumbs {
     private val mem = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
-    /** Room for some 800 pictures; only as many as were looked at since the vault was opened are there. */
-    private val packed = object : LruCache<String, ByteArray>(8 * 1024 * 1024) {
+    /**
+     * Room for some 800 pictures (less where Android gives apps little memory); only as many as were looked at since the
+     * vault was opened are there.
+     */
+    private val packed = object : LruCache<String, ByteArray>(minOf(8L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 16).toInt()) {
         override fun sizeOf(key: String, value: ByteArray) = value.size
     }
     private val none = HashSet<String>()
@@ -54,7 +57,7 @@ object Thumbs {
         iv.tag = ticket
         val v = VaultApp.app.vault ?: return
         pool.execute {
-            if (iv.tag != ticket) return@execute
+            if (iv.tag != ticket || VaultApp.app.vault !== v) return@execute
             val bmp = get(v, e)
             VaultApp.app.main.post {
                 if (iv.tag == ticket && bmp != null) show(iv, bmp)
