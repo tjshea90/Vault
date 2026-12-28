@@ -10,12 +10,13 @@ Work branch: `claude/vault-clean-close-default-apps` (from main eafdb24). Plan, 
 Tj's request, word for word (2026-12-27, 23:20Z):
 > For my vault app, Make it so as soon as I close the app or swipe it out of my recent apps, it immediately and permanently deletes all cache, temporary files, and any traces of any of the files from inside the vault. Ensure that this does not delete or corrupt or otherwise negatively affect any files or data inside the vault. The goal is to clear traces of the apps when I leave the vault and it locks, not to corrupt or destroy anything inside the vault. Also, allow me to choose which apps to open my files with by default. For example, I want all video files to open with vlc media player
 
-- **Done:** code read, traces listed; the code of both parts; JVM and device tests; an independent review (its findings and the
-  fixes are in the research file).
-- **Doing now:** test rounds in GitHub Actions: device tests (`gh api -X POST repos/tjshea90/Vault/actions/workflows/build.yml/dispatches -f ref=claude/vault-clean-close-default-apps`)
-  and the end-to-end test (`tools/clean_close/e2e.py`, workflow clean-close.yml; runs on a push that changes it).
-- **Exact next step:** the "Steps" list in the research file; the first one not ticked.
-- **Files touched so far:** `git diff --stat main...HEAD`.
+- **Done:** both parts, JVM and device tests, two independent reviews with their findings fixed, README, CLAUDE.md and CHECKPOINT;
+  end-to-end rounds on Android 10 and 16 (what they found and the numbers: research file).
+- **Doing now:** the last end-to-end round on the final code (workflow clean-close.yml, runs on a push that changes `tools/clean_close/**`
+  or that file; three parts x Android 10 and 16; results and pictures are in the job logs).
+- **Exact next step:** if it is green: put the results in the research file, merge this branch to `main`, wait for CI on `main`, look at the
+  pictures 10 to 12 on the `screens` branch, tag `v1.2.0`, check that the release's APK is signed CN=Vault, and change this section to "released".
+- **Files touched so far:** `git diff --stat main...HEAD` (before the merge).
 - Never put a real file name, PIN, code or key of Tj's vault in this repo.
 
 ## Where things stand (2026-12-20)
