@@ -230,8 +230,9 @@ def saf_pick(path):
     """Picks /sdcard/<path> in the system's folder picker."""
     time.sleep(2)
     parts = path.split("/")
-    for attempt in range(5):
+    for attempt in range(8):
         ns = ui()
+        if any(n.text == parts[0] and n.id == "title" for n in ns): break
         d = find(r"Show roots|Show navigation", ns)
         if d:
             tap_node(d); time.sleep(1.5)
@@ -243,6 +244,8 @@ def saf_pick(path):
                 say(f"      the picker did not go to the storage's top: {[str(x) for x in ui() if x.text][:12]}")
                 continue
             sh("input keyevent 4"); time.sleep(1)
+        elif not find("More options", ns) or SDK >= 30:  # inside a folder there is only Back, one folder up at a time
+            sh("input keyevent 4"); time.sleep(1.5); continue
         o = find("More options")
         if o:
             tap_node(o); time.sleep(1)
@@ -371,8 +374,8 @@ def recents_swipe(label):
         ns = ui()
         c = [n for n in ns if n.desc.startswith(label) and (n.b[2] - n.b[0]) > w * 0.3] or [n for n in ns if n.desc.startswith(label) or n.text == label]
         if c and not w * 0.3 < c[0].x < w * 0.7:  # at the edge (behind VLC's): brought to the middle first
-            d = w // 3 if c[0].x < w // 2 else -(w // 3)
-            sh(f"input swipe {w // 2 - d // 2} {h // 2} {w // 2 + d // 2} {h // 2} 300"); time.sleep(1.5); continue
+            d = int(w * 0.62) * (1 if c[0].x < w // 2 else -1)
+            sh(f"input swipe {(w - d) // 2} {h // 2} {(w + d) // 2} {h // 2} 200"); time.sleep(1.5); continue
         if c: x, y = c[0].x, c[0].y
         elif find(r"(?i)^clear all$", ns): x, y = int(w * 0.66), int(h * 0.45)  # Android 10's list names no card; Vault's, the oldest, is beside "Clear all"
         else: sh(f"input swipe {w // 4} {h // 2} {w * 3 // 4} {h // 2} 250"); time.sleep(1.2); continue
@@ -615,6 +618,8 @@ def vlc():
     time.sleep(5); got_it(); no_tips()
     t = top(); shot("vlc-playing-1")
     check("org.videolan.vlc" in t, f"a tap on a video opens VLC (in front: {t})")
+    end = time.time() + 12
+    while time.time() < end and not playing()[0]: time.sleep(0.5)
     if not check(playing()[0], f"the video plays {playing()}"): say(sh("dumpsys media_session | grep -iE 'vlc|state=' | head -12"))
     time.sleep(20)
     check(roots() == 1 and "org.videolan.vlc" in top() and playing()[0], f"it goes on playing while Vault is in the background {playing()}")
@@ -668,6 +673,7 @@ def killed():
     was_open = 0
     for i in range(16):
         out = start()
+        if not in_front(PKG + "/.MainActivity", 4): say(f"      round {i}: started before Android saw the kill; again"); out = start()
         if not in_front(PKG + "/.MainActivity"):
             check(False, f"round {i}: Vault comes up after a kill"); say(out); logs(r"am_|ActivityTaskManager|AndroidRuntime"); continue
         time.sleep(1.0)
@@ -680,7 +686,7 @@ def killed():
             o = opened(15); was_open += o; time.sleep(rnd.uniform(0, 1.0))
             if not o: shot(f"round{i}"); say(f"round {i} did not open: {[str(x) for x in ui() if x.text or x.desc][:12]}")
             sh(f"input keyevent 3; sleep {rnd.uniform(0, 0.25):.2f}; kill -9 $(pidof {PKG})")
-        time.sleep(0.7)
+        time.sleep(1)
     check(was_open >= 6, f"the vault opened again after the kills ({was_open} of 8 rounds)")
     out = start()
     if not check(wait("Enter your PIN", 15) is not None, "Vault comes up and asks for the PIN after the kills"): say(out); logs(r"am_|ActivityTaskManager|AndroidRuntime", 60)
@@ -695,11 +701,10 @@ def killed():
     if m: tap_node(m)
     else: menu("Move out of Vault")
     time.sleep(1); tap("(?i)^move out$")
+    # The kill comes from the device itself, a moment after the first file appears there: from here it would be too late.
+    killer = subprocess.Popen(["adb", "shell", f"i=0; while [ -z \"$(ls -A {OUT})\" ] && [ $i -lt 4000 ]; do i=$((i+1)); sleep 0.02; done; sleep 0.15; kill -9 $(pidof {PKG})"])
     saf_pick("Download/moved_out")
-    seen = ""
-    end = time.time() + 40
-    while time.time() < end and not seen: seen = sh(f"ls -A {OUT}").strip()
-    sh(f"kill -9 {pid()}"); time.sleep(1)  # Android needs a moment to see that it is gone; a start before that shows nothing
+    killer.wait(timeout=120); time.sleep(1)  # Android needs a moment to see that it is gone; a start before that shows nothing
     half = sh(f"ls -lA {OUT}").strip()
     say(f"killed; in the destination: {half}")
     check(".vault-part-" in half, "the kill left a half-written copy (so this tests something)")
@@ -733,7 +738,7 @@ def killed():
     saf_pick("Download/moved_out")
     real = open(f"{src}/{MARK} notes.txt", "rb").read(); got = b""
     end = time.time() + 20
-    while time.time() < end and got != real: time.sleep(1); got = adb("exec-out", "cat", f"'{OUT}/{MARK} notes.txt'", text=False)
+    while time.time() < end and got != real: time.sleep(1); got = adb("exec-out", f"cat '{OUT}/{MARK} notes.txt'", text=False)
     if not check(got == real, f"a copy saved out is the same, byte for byte ({len(got)} of {len(real)})"):
         say(repr(got[:200])); say(sh(f"ls -lA {OUT}")); say(f"{[str(x) for x in ui() if x.text or x.desc][:25]}")
     left = [f for f in app_files() if f.endswith("parts")]

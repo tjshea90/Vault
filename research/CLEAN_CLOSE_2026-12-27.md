@@ -87,5 +87,23 @@ No way found to lose, cut or hide a stored file or an original. Six smaller poin
 - [x] Independent review; check each finding in the code; fixed (above)
 - [ ] README, CHECKPOINT, HANDOFF; merge to main; tag v1.2.0; check the release
 
-## Results
-(none yet)
+## Results (final code; made-up files; emulators, not Tj's devices)
+Device tests (Android 10 emulator, CI run 52205422534): all pass (OnDevice 5, SafStore 5, TapToOpen 4, CleanClose 18, FileStore 5, DataSafety 7,
+Screenshot 1). JVM tests: all pass. Recovery with the computer tool, also with a damaged key file: byte for byte.
+
+End to end (`tools/clean_close/e2e.py`, release APKs, 240 files, 347 MB, runs 52205424256 and later):
+- Update 1.1.1 -> new, same PIN: no stored byte changed; the old preview pictures are gone before the PIN is typed. Android 10 and 16.
+- 1.1.1 left: 14 sealed previews, the real name of an opened file in the log and with the player. New version: nothing in any file of the
+  device (all of /data searched as root, 8 and 16 bit text), in the log, the recent tasks or the permissions Android holds.
+- A real swipe in the recent apps while VLC plays: locked 0.3 s after it (Android 10), 0.2 s (Android 16); VLC can read no more; the next start asks
+  for the PIN.
+- 17 kills at random moments, a move out killed half-way, a restart: no stored byte changed; the half copy is gone at the next start; all
+  240 files come back byte for byte on a computer with only the recovery code.
+- VLC already open: the same film from Vault played 6 of 6 times, as with 1.1.1 (6 of 6), and VLC has no card with the film's picture any more.
+
+Speed, Android 10 emulator, median (1.1.1 / new): cold start 752 / 778 ms (13 starts each, spread 710 to 890), opening the vault 0.71 / 0.70 s, memory
+39 / 40 MB, nothing used in the background (0 / 10 ms in 20 s). Looking through 60 photos and 14 clips right after opening costs Vault 6.5 / 10.6 s
+of processor time (the whole device 23.8 / 29.7 s): previews are not on the disk any more, so they are made again after each unlock, as 1.1.1 did
+the first time a folder was opened. That is the price of leaving nothing behind.
+
+Not tested: Tj's own tablet, phone and vault; other players and readers than VLC; an SD card (only by the reviewer's simulation of a power cut).
