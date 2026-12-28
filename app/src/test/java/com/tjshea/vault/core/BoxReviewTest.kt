@@ -87,6 +87,11 @@ class BoxReviewTest : BoxCutBase() {
         v.rename("Old", "New")
         renamed.countDown(); adder.join()
         assertArrayEquals(data(50), v.bytes(v.entry("New/Private/late.txt")!!))
+        // One step later still: finished with the old path, then the folder moves, then it is put in the list.
+        val late = v.entry("New/Private/late.txt")!!
+        synchronized(v.lock) { v.byPath.remove(late.path); v.boxes.place(late.at("Old/Private/late.txt")); v.rebuildLocked() }
+        assertArrayEquals(data(50), v.bytes(v.entry("New/Private/late.txt")!!))
+        assertNull(v.entry("Old"))
     }
 
     /** A long job goes on after the folder has moved: what is left of it must not land beside it, the normal way. */

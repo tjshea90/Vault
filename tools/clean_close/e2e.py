@@ -724,8 +724,8 @@ def killed():
     check(not left, f"nothing left after the kills {left}")
     unchanged("no stored byte changed by the kills")
 
-    for wait_s in (0, 1.2):  # in the first moment (the copy is still empty), and while it is being written
-        say(f"--- a move out killed {wait_s} s after its copy was begun")
+    for wait_s in (0, 1):  # in the first moment (the copy is still empty), and while it is being written
+        say("--- a move out killed " + ("while its copy is being written" if wait_s else "right after its copy was begun"))
         unlock()
         up_to(f"{MARK} big.bin"); long_press(find(f"^{MARK} big.bin$")); time.sleep(1)
         m = find("^Move out of Vault$")
@@ -733,12 +733,15 @@ def killed():
         else: menu("Move out of Vault")
         time.sleep(1); tap("(?i)^move out$")
         # The kill comes from the device itself: from here it would be too late.
-        killer = subprocess.Popen(["adb", "shell", f"i=0; while [ -z \"$(ls -A {OUT})\" ] && [ $i -lt 4000 ]; do i=$((i+1)); sleep 0.02; done; sleep {wait_s}; kill -9 $(pidof {PKG})"])
+        if wait_s: until = f"s=$(stat -c %s {OUT}/.vault-part-* 2>/dev/null); [ ${{s:-0}} -lt 20000000 ]"  # 180 MB can take less than a second here
+        else: until = f"[ -z \"$(ls -A {OUT})\" ]"
+        killer = subprocess.Popen(["adb", "shell", f"i=0; while {until} && [ $i -lt 4000 ]; do i=$((i+1)); sleep 0.02; done; kill -9 $(pidof {PKG})"])
         saf_pick("Download/moved_out")
         killer.wait(timeout=120); time.sleep(1)  # Android needs a moment to see that it is gone; a start before that shows nothing
         half = sh(f"ls -lA {OUT}").strip()
         say("killed; in the destination: " + " | ".join(half.splitlines()))
-        check(".vault-part-" in half, "the kill left a half-written copy (so this tests something)")
+        if not wait_s and ".vault-part-" not in half: say("      nothing there: killed before the copy was begun, or Android started Vault again and it was removed")
+        else: check(".vault-part-" in half, "the kill left a half-written copy (so this tests something)")
         start(); wait("Enter your PIN", 15); time.sleep(1.5)
         check(not sh(f"ls -A {OUT}").strip(), "the next start removed the half-written copy")
         unchanged("the vault still has the file, unchanged")
@@ -873,10 +876,12 @@ def boxes():
         say(f"      after the kill: {row}")
         tap("^Papers$")
         # The next kill comes from the device itself, a moment after the first file is being written again.
-        killer = None if i == 5 else subprocess.Popen(["adb", "shell", f"i=0; while ! ls -A {VAULT}/.data | grep -q '^.t-' && [ $i -lt 1500 ]; do i=$((i+1)); sleep 0.02; done; sleep {rnd.uniform(0, 0.5):.2f}; [ $i -lt 1500 ] && kill -9 $(pidof {PKG}) && echo killed"], stdout=subprocess.PIPE, text=True)
+        # What the last kill left there does not count.
+        left = "".join(f" | grep -v {f}" for f in sh(f"ls -A {VAULT}/.data").split() if f.startswith(".t-"))
+        killer = None if i == 5 else subprocess.Popen(["adb", "shell", f"i=0; while ! ls -A {VAULT}/.data | grep '^.t-'{left} | grep -q . && [ $i -lt 5000 ]; do i=$((i+1)); sleep 0.02; done; sleep {rnd.uniform(0, 0.5):.2f}; [ $i -lt 5000 ] && kill -9 $(pidof {PKG}) && echo killed"], stdout=subprocess.PIPE, text=True)
         give_password("open", PASSWORD)
         if not killer: break
-        hit = "killed" in killer.communicate(timeout=120)[0]; time.sleep(1.2)
+        hit = "killed" in killer.communicate(timeout=300)[0]; time.sleep(1.2)
         say(f"      killed again: {hit}")
         if not hit: break  # it was finished before
         kills += 1

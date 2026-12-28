@@ -72,6 +72,7 @@ jobs:
           target: ${{ matrix.target }}
           profile: ${{ matrix.profile }}
           ram-size: ${{ matrix.api == 29 && '2048M' || '4096M' }}
+          heap-size: ${{ matrix.api == 29 && '96M' || '' }} # see build.yml
           disk-size: 4500M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
