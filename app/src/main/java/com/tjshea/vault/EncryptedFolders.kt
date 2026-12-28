@@ -52,15 +52,15 @@ class EncryptedFolders(private val a: MainActivity) {
 
     // ------------------------------------------------------------ opening and locking
 
-    /** Asks for the password of [b] unless it is open, then runs [then]; work that was cut off is taken up after that. */
-    fun open(b: Box, why: String? = null, declined: () -> Unit = {}, then: () -> Unit) {
+    /** Asks for the password of [b] unless it is open, then runs [then]; work that was cut off is taken up after that ([resume]). */
+    fun open(b: Box, why: String? = null, declined: () -> Unit = {}, resume: Boolean = true, then: () -> Unit) {
         val v = app.vault ?: return
         if (b.isOpen) { then(); return }
         ask("\"${b.name}\" is encrypted", why, listOf("Password"), "Open", newPassword = false, declined = declined,
             work = { p, stop -> if (v.boxes.open(b, p[0], stop)) null else "That is not its password" }) {
             then()
             if (b.unreadable > 0) a.toast("${files(b.unreadable)} in this folder could not be read")
-            goOn(b)
+            if (resume) goOn(b)
         }
     }
 
@@ -141,7 +141,7 @@ class EncryptedFolders(private val a: MainActivity) {
     }
 
     /** "Turn off encryption": asks, then stores its files the normal way again. */
-    fun turnOff(b: Box) = open(b) {
+    fun turnOff(b: Box) = open(b, resume = false) {
         Ui.confirm(a, "Turn off encryption?", "The files in \"${b.name}\" are stored the normal way of Vault again, and the folder opens without a password. Each file is copied and checked before its encrypted copy goes.", "Turn off") { decrypt(b) }
     }
 

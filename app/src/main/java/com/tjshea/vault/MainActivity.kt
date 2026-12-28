@@ -590,11 +590,19 @@ class MainActivity : Activity() {
                 val paths = pendingExport ?: return
                 val move = pendingExportMove
                 pendingExport = null
-                runJob(if (move) "Moving out of Vault" else "Saving copies", if (move) "Moved out of Vault" else "Copies saved", boxesOf(*paths.toTypedArray())) { v, job ->
-                    val parts = Traces.Parts(applicationContext, tree, settings.treeUri)
-                    try { transfers(v).export(paths, tree, move, job, parts) } finally { parts.close() }
-                }
+                exportTo(tree, paths, move)
             }
+        }
+    }
+
+    /** Writes [paths] into the folder [tree]. Files of an encrypted folder that was locked while [tree] was picked wait for its password. */
+    private fun exportTo(tree: Uri, paths: List<String>, move: Boolean) {
+        val v = app.vault ?: return
+        val shut = paths.firstNotNullOfOrNull { p -> v.boxes.over(p)?.takeIf { !it.isOpen && it.path != p } }
+        if (shut != null) { encrypted.open(shut, "To take its files out of Vault.") { exportTo(tree, paths, move) }; return }
+        runJob(if (move) "Moving out of Vault" else "Saving copies", if (move) "Moved out of Vault" else "Copies saved", boxesOf(*paths.toTypedArray())) { vv, job ->
+            val parts = Traces.Parts(applicationContext, tree, settings.treeUri)
+            try { transfers(vv).export(paths, tree, move, job, parts) } finally { parts.close() }
         }
     }
 

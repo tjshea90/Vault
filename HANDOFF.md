@@ -20,6 +20,11 @@ password, two folders open at once all worked out; (E) the PC recovery tool rest
 before the first folder is encrypted, that a forgotten password can't be reset and a short one can be guessed. Everything outside encrypted folders stays
 byte for byte and in behaviour as in 1.2.0. Before the release: prove that, measure the speed, test on Android 10 and a new Android, a fresh review.
 
+**State (keep this true):** done: design and its review; storage code (`core/BoxFormat.kt`, `Boxes.kt`, `Scrypt.kt`, changes in `Vault.kt`) with 68 JVM
+tests; PC recovery tool; screens (`EncryptedFolders.kt`, changes in `MainActivity`, `VaultProvider`, `Transfers`, `Thumbs`, `ViewerActivity`,
+`VaultApp`); device tests (`EncryptedFoldersTest`), end-to-end part `boxes`. In progress: running those two in CI. Next: a fresh review of the finished
+change (data loss, leaks), fix what holds up, docs (README, CLAUDE.md "Decided", CHECKPOINT), merge to `main`, release 1.3.0, check it installs over 1.2.0.
+
 ## Last job: "clean when closed" and default apps, released as v1.2.0 (2026-12-28)
 Work branch `claude/vault-clean-close-default-apps`, merged into `main`. Traces, decisions, reviews and all test results:
 `research/CLEAN_CLOSE_2026-12-27.md`.

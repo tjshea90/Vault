@@ -9,7 +9,7 @@ In the code an encrypted folder is called a **box** (`core/Box*.kt`); on the scr
 - [x] Design and file format, written down here
 - [x] Fresh cryptography review of the design; findings checked and settled (section "Design review"); this text is the design after it
 - [x] Core (`core/`), JVM tests, PC recovery tool. Results: section "Test results"
-- [ ] App: screens, provider, search, previews, background work
+- [x] App: screens, provider, search, previews, background work (written and type-checked)
 - [ ] Device tests, end-to-end tests (Android 10 and a new one), speed
 - [ ] Fresh review of the finished change; findings checked and fixed
 - [ ] README, CLAUDE.md, CHECKPOINT, HANDOFF; release 1.3.0; check it installs over 1.2.0
