@@ -73,7 +73,15 @@ def ui():
         sh("rm -f /data/local/tmp/u.xml; uiautomator dump /data/local/tmp/u.xml >/dev/null 2>&1", timeout=40)
         x = sh("cat /data/local/tmp/u.xml 2>/dev/null")
         if "<hierarchy" in x:
-            try: return [Node(e) for e in ET.fromstring(x[x.index("<?xml") if "<?xml" in x else 0:]).iter("node")]
+            try:
+                ns = [Node(e) for e in ET.fromstring(x[x.index("<?xml") if "<?xml" in x else 0:]).iter("node")]
+                w = next((n for n in ns if n.id == "aerr_wait"), None)
+                if not w: return ns
+                # An "isn't responding" question: the slow emulator's own screens are told to wait; Vault's would be a fault.
+                t = next((n.text for n in ns if n.id == "alertTitle"), "")
+                say(f"      {t}: told to wait")
+                if "Vault" in t: problems.append(t)
+                tap_node(w); time.sleep(2)
             except ET.ParseError: pass
         time.sleep(0.5)
     return []
@@ -152,6 +160,9 @@ def make_files(d):
     os.makedirs(f"{d}/{MARK} photos", exist_ok=True)
     for i in range(60):
         subprocess.run(ff + [f"color=c=0x{rnd.randrange(1 << 24):06x}:size=2400x1800:duration=1", "-vf", f"noise=alls=20:allf=t", "-frames:v", "1", f"{d}/{MARK} photos/{MARK} {i:02d}.jpg"], check=True)
+    os.makedirs(f"{d}/{MARK} clips", exist_ok=True)
+    for i in range(14):
+        subprocess.run(ff + [f"testsrc2=size=1280x720:rate=30:duration=4", "-vf", f"hue=h={i * 25}", "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "5M", "-pix_fmt", "yuv420p", f"{d}/{MARK} clips/{MARK} clip {i:02d}.mp4"], check=True)
     w(f"{MARK} notes.txt", (f"{MARK} text line\n" * 400).encode())
     for n in (0, 1, 2047, 2048, 4096, (1 << 20) - 1, 1 << 20, (1 << 20) + 1, (1 << 20) + (1 << 18), 5_000_000):
         w(f"{MARK} sizes/{MARK} {n}.bin", rnd.randbytes(n))
@@ -320,7 +331,29 @@ def recents_swipe(label):
     return False
 
 
+def up_to(name):
+    """Back until the folder or file [name] is in the list (Vault opens where it was left)."""
+    for _ in range(4):
+        if wait(f"^{re.escape(name)}$", 4): return
+        sh("input keyevent 4"); time.sleep(1)
+    shot("lost"); raise Lost(f"no {name}: {[str(x) for x in ui() if x.text][:40]}")
+
+
+def calm(most=1.5, secs=120):
+    """Waits until the device has less to do (after its start it is busy for a while)."""
+    end = time.time() + secs
+    while time.time() < end and float(sh("cat /proc/loadavg").split()[0]) > most: time.sleep(3)
+    say(f"      load {sh('cat /proc/loadavg').strip()}")
+
+
+def busy():
+    """Processor time of the whole device so far, in hundredths of a second (previews of videos are made by other processes)."""
+    f = [int(x) for x in sh("head -1 /proc/stat").split()[1:9]]
+    return sum(f) - f[3] - f[4]
+
+
 def go(folder):
+    up_to(folder)
     tap(f"^{re.escape(folder)}$", 10); time.sleep(1.0)
 
 
@@ -337,24 +370,30 @@ def cpu():
 
 
 def measure(tag):
-    """Start, open, look through the photos, close: times, processor use and memory, a few rounds."""
-    starts, cpus, pss, opens = [], [], [], []
+    """Start, open, look through the photos and the clips, close: times, processor use and memory, a few rounds."""
+    starts, cpus, alls, pss, opens = [], [], [], [], []
+    calm()
     for _ in range(4):
         sh(f"am force-stop {PKG}"); time.sleep(1)
+        b0 = busy()
         m = re.search(r"TotalTime: (\d+)", start()); starts.append(int(m.group(1)) if m else -1)
         time.sleep(1.5)
         for k in "1234": tap_node(PIN_KEYS[k])
         t = time.time(); tap_node(PIN_KEYS["ok"])
         opened(); opens.append(time.time() - t)
         time.sleep(1)
-        tap(f"^{MARK} photos$", 10); time.sleep(4)
-        for up in (True, True, True, False, False, False): scroll(up); time.sleep(1.2)
-        time.sleep(3)
-        cpus.append(cpu())
+        go(f"{MARK} photos"); time.sleep(3)
+        for up in (True, True, True, False, False, False): scroll(up); time.sleep(1)
+        sh("input keyevent 4"); go(f"{MARK} clips"); time.sleep(8)
+        cpus.append(cpu()); alls.append(busy() - b0)
         m = re.search(r"TOTAL(?: PSS)?:?\s+(\d+)", sh(f"dumpsys meminfo {PKG}")); pss.append(int(m.group(1)) // 1024 if m else -1)
-        sh("input keyevent 3"); time.sleep(1.5)
+        sh("input keyevent 4"); time.sleep(0.5); sh("input keyevent 3"); time.sleep(1.5)
+    shot(f"measured-{tag}")
     med = lambda a: sorted(a)[len(a) // 2]
-    line = f"{tag}: start {med(starts)} ms {starts}; open {med(opens):.2f} s; processor {med(cpus) * 10} ms {cpus}; memory {med(pss)} MB {pss}"
+    line = f"{tag}: start {med(starts)} ms {starts}; open {med(opens):.2f} s; Vault's processor time {med(cpus) * 10} ms {cpus}; the device's {med(alls) * 10} ms {alls}; memory {med(pss)} MB {pss}"
+    say(line); notes.append(line)
+    # What it costs when nothing is done: Vault locked and in the background for a while.
+    c = cpu(); time.sleep(20); line = f"{tag}: processor time in 20 s in the background: {(cpu() - c) * 10} ms"
     say(line); notes.append(line)
 
 
@@ -377,6 +416,7 @@ def main():
         if SDK >= 30: sh(f"appops set --uid {PKG} MANAGE_EXTERNAL_STORAGE allow")
         else: sh(f"pm grant {PKG} android.permission.READ_EXTERNAL_STORAGE; pm grant {PKG} android.permission.WRITE_EXTERNAL_STORAGE")
     allow()
+    calm()
 
     say("--- a vault made and filled with the released version")
     code = set_up()
@@ -399,7 +439,7 @@ def main():
     say("--- used with the released version (what it leaves behind; shows that this test finds traces)")
     unlock()
     go(f"{MARK} photos"); time.sleep(6)
-    sh("input keyevent 4"); time.sleep(1); go(f"{MARK} films")
+    go(f"{MARK} films")
     n = wait(f"^{MARK} film.mp4$"); long_press(n); time.sleep(1); menu("Open with…"); time.sleep(2)
     v = find("^VLC$")
     if v:
@@ -439,7 +479,6 @@ def main():
     check(find("^VLC$") is not None, "the list says VLC for videos")
     tap("(?i)^done$")
     sh("logcat -b all -c")
-    if not find(f"^{MARK} films$"): sh("input keyevent 4"); time.sleep(1)
     go(f"{MARK} films"); tap(f"^{MARK} film.mp4$")
     time.sleep(7)
     t = top(); shot("vlc-playing-1")
@@ -470,7 +509,7 @@ def main():
 
     say("--- a video in VLC, then back to Vault, and the screen turned off")
     unlock()
-    if find(f"^{MARK} films$"): go(f"{MARK} films")
+    if not find(f"^{MARK} short.mkv$"): go(f"{MARK} films")
     tap(f"^{MARK} short.mkv$"); time.sleep(5)
     check("org.videolan.vlc" in top(), "an mkv opens in VLC too")
     sh("input keyevent 3"); time.sleep(1); sh("input keyevent 187"); time.sleep(2); shot("recents-after-vlc")
@@ -479,6 +518,19 @@ def main():
     sh("input keyevent 223"); time.sleep(1.5)
     check(roots() == 0, "the screen turned off locks it")
     sh("input keyevent 224"); sh("input keyevent 82"); sh("wm dismiss-keyguard"); time.sleep(1)
+
+    say("--- VLC was open already when a video is opened from Vault (only looked at: its own card stays)")
+    sh("am force-stop org.videolan.vlc; am start -n org.videolan.vlc/.StartActivity"); time.sleep(6); shot("vlc-alone")
+    say(f"in front: {top()}"); sh("input keyevent 3"); time.sleep(1)
+    unlock()
+    if not find(f"^{MARK} short.mkv$"): go(f"{MARK} films")
+    tap(f"^{MARK} short.mkv$"); time.sleep(5); shot("vlc-second"); say(f"in front: {top()}")
+    sh("input keyevent 3"); time.sleep(1); sh("input keyevent 223"); time.sleep(1.5)
+    sh("input keyevent 224"); sh("input keyevent 82"); sh("wm dismiss-keyguard"); time.sleep(1)
+    sh("input keyevent 187"); time.sleep(2.5); shot("recents-vlc-was-open"); sh("input keyevent 3"); time.sleep(1)
+    tr = traces("after a video in a VLC that was open already")
+    check(not any(tr.values()), "no file name of the vault anywhere on the device")
+    sh("am force-stop org.videolan.vlc")
 
     say("--- closed and killed many times, at random moments")
     rnd = random.Random(3)
@@ -500,9 +552,7 @@ def main():
 
     say("--- a move out killed in the middle")
     pin(); opened(); time.sleep(1)
-    n = wait(f"^{MARK} big.bin$", 10)
-    if not n: sh("input keyevent 4"); time.sleep(1); n = wait(f"^{MARK} big.bin$", 10)
-    long_press(n); time.sleep(1)
+    up_to(f"{MARK} big.bin"); long_press(find(f"^{MARK} big.bin$")); time.sleep(1)
     m = find("^Move out of Vault$")
     if m: tap_node(m)
     else: menu("Move out of Vault")
@@ -521,7 +571,7 @@ def main():
 
     say("--- a move out that is finished, and the restart of the device")
     pin(expect=False); opened(); time.sleep(1)
-    n = wait(f"^{MARK} notes.txt$", 10); long_press(n); time.sleep(1)
+    up_to(f"{MARK} notes.txt"); long_press(find(f"^{MARK} notes.txt$")); time.sleep(1)
     m = find("^Move out of Vault$")
     if m: tap_node(m)
     else: menu("Move out of Vault")
@@ -543,7 +593,7 @@ def main():
     tr = traces("after the restart")
     check(not any(v for k, v in tr.items() if k != "log"), "no file name of the vault anywhere after the restart")
     unlock()
-    if find(f"^{MARK} photos$"): go(f"{MARK} photos")
+    go(f"{MARK} photos")
     time.sleep(3); shot("photos")
     sh("input keyevent 3"); time.sleep(1.5)
 
@@ -568,6 +618,11 @@ except Exception as x:
     say(f"in front: {top()}; screen: {[str(n) for n in ui() if n.text or n.desc][:40]}")
     print("\n".join(l for l in adb("logcat", "-d", "-t", "400").splitlines() if re.search(r"AndroidRuntime|FATAL|vault", l, re.I))[-6000:])
     problems.append(f"stopped: {type(x).__name__}: {str(x)[:300]}")
+# The pictures, small, in the log itself (the build machine's store of files is not always within reach).
+import base64
+for f in sorted(os.listdir(f"{WORK}/shots")):
+    j = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", f"{WORK}/shots/{f}", "-vf", "scale=400:-2", "-q:v", "7", "-f", "mjpeg", "-"], capture_output=True).stdout
+    if j: print(f"PICTURE {f} {base64.b64encode(j).decode()}")
 print("\n=== NOTES ===\n" + "\n".join(notes))
 print("=== PROBLEMS ===\n" + ("\n".join(problems) if problems else "none"))
 sys.exit(1 if problems else 0)
