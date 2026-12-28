@@ -267,6 +267,12 @@ def saf_pick(path):
     time.sleep(1.5)
 
 
+def slowly(text):
+    """Types [text] a few keys at a time: a slow emulator drops some of a long row."""
+    for i in range(0, len(text), 3): sh(f"input text {text[i:i + 3]}"); time.sleep(0.4)
+    time.sleep(1)
+
+
 def set_up():
     start()
     tap("Make a new vault"); time.sleep(1)
@@ -278,14 +284,14 @@ def set_up():
     tap("I wrote it down"); tap("^Next$")
     time.sleep(1)
     tap_node(next(x for x in ui() if x.cls == "EditText")); time.sleep(0.5)
-    sh(f"input text {code}"); time.sleep(0.5)
+    slowly(code)
     for _ in range(4):
         tap("^Check$")
         if wait("Choose a PIN", 10): break
         e = next(x for x in ui() if x.cls == "EditText")
         if e.text.replace("-", "") != code.replace("-", ""):  # a slow emulator drops keys
             say(f"      typed again ({len(e.text)} of {len(code)} came through)")
-            tap_node(e); sh("input keyevent 123; " + "input keyevent " + " ".join(["67"] * 30)); sh(f"input text {code}"); time.sleep(1)
+            tap_node(e); sh("input keyevent 123; " ".join(["67"] * 30)); time.sleep(1); slowly(code)
     ns = ui()
     keys = {k: next(n for n in ns if n.text == k) for k in "1234"}
     ok = next(n for n in ns if n.desc == "Done")
