@@ -582,7 +582,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
 
     internal fun newBlobName(): String = Rand.hex(10)
 
-    private fun put(e: Entry) = synchronized(lock) { byPath[e.path] = e; rebuildLocked() }
+    private fun put(e: Entry) = synchronized(lock) { boxes.place(e); rebuildLocked() }
 
     // ---------------------------------------------------------------- import / export
 
@@ -1290,7 +1290,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
     /** Whatever was rewritten, also before an error, is where its header now says. */
     private fun reindex(moved: List<Pair<String, Entry>>) = synchronized(lock) {
         for ((old, _) in moved) byPath.remove(old)
-        for ((_, ne) in moved) if (ne.blob != null || ne.isBox) byPath[ne.path] = ne
+        for ((_, ne) in moved) if (ne.isBox) byPath[ne.path] = ne else if (ne.blob != null) boxes.place(ne)
         rebuildLocked()
     }
 
@@ -1369,6 +1369,13 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
         return n
     }
 
+    /** What [make] stored, with its new name on the disk for sure: what it was made from is about to be deleted. */
+    internal fun storeSurely(make: () -> Entry): Entry {
+        val e = make()
+        try { store.openReadWrite(e.blob!!).use { it.sync() } } catch (t: Throwable) { runCatching { store.delete(e.blob!!) }; throw t }
+        return e
+    }
+
     /** An error when there is no room for another stored file of [size] bytes. */
     internal fun needRoom(size: Long, name: String) {
         val free = store.freeSpace()
@@ -1386,7 +1393,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
             val all = if (e.isDir) listOf(e) + descendants(e.path).sortedBy { it.path.length } else listOf(e)
             for (d in all) if (d.isDir) {
                 val np = target + d.path.substring(e.path.length)
-                put(if (k == null) storeDirRecord(np) else boxes.write(to, k, np, true, null, 0, d.modified, w))
+                put(if (k == null) storeSurely { storeDirRecord(np) } else boxes.write(to, k, np, true, null, 0, d.modified, w))
             }
             for (f in all) if (!f.isDir) {
                 if (w.cancelled()) throw CancelledException()
@@ -1396,7 +1403,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
                     if (k != null) boxes.write(to, k, np, false, r.inputStream(), f.size, f.modified, w)
                     else {
                         needRoom(f.size, f.name)
-                        writeBlob(np, r.inputStream(), f.size, f.modified, w.progress, w.cancelled).also { n -> store.openReadWrite(n.blob!!).use { it.sync() } }
+                        storeSurely { writeBlob(np, r.inputStream(), f.size, f.modified, w.progress, w.cancelled) }
                     }
                 }
                 put(ne)

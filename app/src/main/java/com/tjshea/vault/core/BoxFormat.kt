@@ -47,9 +47,11 @@ class Kdf(val log2N: Int, val r: Int, val p: Int, val salt: ByteArray) {
     companion object {
         const val SCRYPT = 1
         /** 32 MB and three passes: one of the settings OWASP lists for scrypt. */
-        fun fresh() = Kdf(15, 8, 3, Rand.bytes(32))
+        fun fresh() = if (quickForTests) Kdf(4, 8, 1, Rand.bytes(32)) else Kdf(15, 8, 3, Rand.bytes(32))
+        /** Only the JVM tests set this: they open thousands of folders. */
+        internal var quickForTests = false
     }
-    val sane: Boolean get() = log2N in 14..17 && r == 8 && p in 1..16
+    val sane: Boolean get() = log2N in (if (quickForTests) 4 else 14)..17 && r == 8 && p in 1..16
     fun derive(password: ByteArray, stop: () -> Boolean): ByteArray = Scrypt.derive(password, salt, 1 shl log2N, r, p, 32, stop)
 }
 

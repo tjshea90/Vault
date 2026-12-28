@@ -113,7 +113,22 @@ class Boxes internal constructor(private val v: Vault) {
 
     private fun rootEntry(box: Box, modified: Long) = Entry(null, true, box.path, 0, modified, 0, 0, null, 4, box)
 
-    private fun rel(box: Box, path: String): String = path.substring(box.path.length + 1)
+    private fun rel(box: Box, path: String): String {
+        val dir = box.path
+        if (path == dir || !isInside(path, dir)) throw IOException("The folder was moved meanwhile; try again")
+        return path.substring(dir.length + 1)
+    }
+
+    /**
+     * With the lock held: puts [e] in the index, unless it belongs under a folder that was locked meanwhile (then nothing of
+     * it may show: an encrypted file is found again when the folder is opened, a normal one waits there as unfinished).
+     */
+    internal fun place(e: Entry) {
+        val b = e.box
+        if (b != null) { if (b.isOpen && isInside(e.path, b.path)) v.byPath[e.path] = e; return }
+        val over = if (e.blob == null || all.isEmpty()) null else over(e.path)
+        if (over == null || over.isOpen) v.byPath[e.path] = e else if (over.hidden.none { it.blob == e.blob }) over.hidden.add(e)
+    }
 
     // ------------------------------------------------------------ building the index
 
@@ -264,8 +279,9 @@ class Boxes internal constructor(private val v: Vault) {
         val done = ArrayList<String>()
         for (t in temps) {
             val name = t.removePrefix(BlobStore.TEMP_PREFIX)
-            val ok = runCatching { v.store.rename(t, name) }.getOrDefault(false)
-            if (ok) { done.add(name); runCatching { syncFile(name) } } else runCatching { v.store.delete(t) }
+            val ok = runCatching { v.store.rename(t, name) && run { syncFile(name); true } }.getOrDefault(false)
+            // One whose name may not have reached the disk does not count.
+            if (ok) done.add(name) else for (n in listOf(t, name)) runCatching { v.store.delete(n) }
         }
         if (done.isEmpty()) throw IOException("The folder's key could not be saved; nothing was changed")
         return done
@@ -605,7 +621,7 @@ class Boxes internal constructor(private val v: Vault) {
             syncFile(blob)
             val len = BoxFile.storedLength(total)
             synchronized(v.lock) { box.blobs[blob] = BlobInfo(blob, len, -1) }
-            return Entry(blob, isDir, path, total, modified, len, -1, stream, 4, box)
+            return Entry(blob, isDir, childPath(box.path, rel), total, modified, len, -1, stream, 4, box)
         } catch (t: Throwable) {
             // Under whichever of its two names it is: both are this file's own random name.
             if (created && !runCatching { v.store.delete(tmp) }.getOrDefault(false)) drop(box, blob)
@@ -674,7 +690,12 @@ class Boxes internal constructor(private val v: Vault) {
      */
     internal fun delete(box: Box): Int = synchronized(v.opLock) {
         var n = 0
-        for (blob in synchronized(v.lock) { box.blobs.keys.toList() }) if (drop(box, blob)) n++
+        try {
+            for (blob in synchronized(v.lock) { box.blobs.keys.toList() }) if (drop(box, blob)) n++
+        } finally {
+            // Also when it ends here: what is gone must not be shown.
+            synchronized(v.lock) { v.byPath.values.removeAll { it.box === box && it.blob != null && it.blob !in box.blobs }; v.rebuildLocked() }
+        }
         for (t in synchronized(v.lock) { box.temps.toList() }) runCatching { v.store.delete(t.name) }
         // The folder's own normal record, left by a conversion that was cut off, only stays when there is something in it.
         if (synchronized(v.lock) { box.hidden.isEmpty() && box.doubles.isEmpty() && (!box.isOpen || normalIn(box).isEmpty()) }) {
@@ -734,12 +755,13 @@ class Boxes internal constructor(private val v: Vault) {
 
     /** [old] was stored anew as [new]: the index shows the new one, and only then the old stored file goes. */
     private fun swap(old: Entry, new: Entry) = synchronized(v.opLock) {
-        val there = synchronized(v.lock) { v.byPath[old.path]?.takeIf { it.blob == old.blob } }
-        if (there == null) { // deleted meanwhile: the new copy goes too
+        val there = synchronized(v.lock) {
+            (v.byPath[old.path]?.blob == old.blob).also { if (it) { v.byPath.remove(old.path); place(new); v.rebuildSoon() } }
+        }
+        if (!there) { // deleted, or its folder was locked: the old one stays as it is, the new copy goes
             new.box?.let { drop(it, new.blob!!) } ?: v.store.delete(new.blob!!)
             return@synchronized
         }
-        synchronized(v.lock) { v.byPath[new.path] = new; v.rebuildSoon() }
         val gone = old.box?.let { drop(it, old.blob!!) } ?: v.store.delete(old.blob!!)
         // It could not be deleted: it is a second copy now, looked at again the next time.
         if (!gone && old.box == null) synchronized(v.lock) { v.boxes.over(old.path)?.doubles?.add(old) }
@@ -780,7 +802,7 @@ class Boxes internal constructor(private val v: Vault) {
                 synchronized(v.opLock) {
                     when {
                         same && turningOff && there!!.box != null -> {
-                            synchronized(v.lock) { v.byPath[d.path] = d; v.rebuildLocked() }
+                            synchronized(v.lock) { v.byPath.remove(d.path); place(d); v.rebuildLocked() }
                             drop(box, there.blob!!)
                         }
                         same -> if (!v.store.delete(d.blob!!)) throw IOException("the old copy could not be deleted")
@@ -788,7 +810,7 @@ class Boxes internal constructor(private val v: Vault) {
                             var p = d.path
                             var i = 2
                             while (v.byPath.containsKey(p)) p = v.numbered(d.path, i++)
-                            v.byPath[p] = d.at(p)
+                            place(d.at(p))
                             v.rebuildLocked()
                         }
                     }
@@ -796,6 +818,8 @@ class Boxes internal constructor(private val v: Vault) {
                 }
             } catch (c: CancelledException) {
                 throw c
+            } catch (l: BoxLockedException) {
+                throw CancelledException()
             } catch (t: Throwable) {
                 r.failed.add("${d.name}: ${t.message ?: "could not be compared"}")
             }
@@ -848,19 +872,17 @@ class Boxes internal constructor(private val v: Vault) {
         val left = synchronized(v.lock) { v.byPath.values.filter { it.box === box && it.blob != null } }
         val folders = synchronized(v.lock) { box.oldDirs.associateBy { it.path } }
         each(left.filter { it.isDir }.sortedBy { it.path.length }, w, r) { e ->
-            val n = folders[e.path] ?: v.storeDirRecord(e.path)
+            val n = folders[e.path] ?: v.storeSurely { v.storeDirRecord(e.path) }
             swap(e, n)
             synchronized(v.lock) { box.oldDirs.remove(folders[e.path]) }
         }
         each(left.filter { !it.isDir }, w, r) { e ->
             v.needRoom(e.size, e.name)
-            val n = v.reader(e).use { rd -> v.writeBlob(e.path, rd.inputStream(), e.size, e.modified, w.progress, w.cancelled) }
-            syncFile(n.blob!!)
-            swap(e, n)
+            swap(e, v.reader(e).use { rd -> v.storeSurely { v.writeBlob(e.path, rd.inputStream(), e.size, e.modified, w.progress, w.cancelled) } })
         }
         if (r.failed.isEmpty() && !r.noSpace && synchronized(v.lock) { box.doubles.isEmpty() && v.byPath.values.none { it.box === box && it.blob != null } }) synchronized(v.opLock) {
             if (isEmptyOnDisk(box)) {
-                if (synchronized(v.lock) { box.oldDirs.none { it.path == box.path } }) v.storeDirRecord(box.path).let { d -> synchronized(v.lock) { box.oldDirs.add(d) } }
+                if (synchronized(v.lock) { box.oldDirs.none { it.path == box.path } }) v.storeSurely { v.storeDirRecord(box.path) }.let { d -> synchronized(v.lock) { box.oldDirs.add(d) } }
                 r.finished = retire(box)
             } else r.failed.add("${box.name}: some of its files could not be read, so it stays an encrypted folder")
         }
