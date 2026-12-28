@@ -319,6 +319,32 @@ class CleanCloseTest {
         File(ctx.noBackupFilesDir, "parts").delete()
     }
 
+    /** Killed at any moment of a copy to a folder on the tablet's own storage: noted before it is made, so the next start finds it. */
+    @Test fun aCopyKilledInItsFirstMoment_isRemovedToo() {
+        for (p in listOf(android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE)) inst.uiAutomation.grantRuntimePermission(ctx.packageName, p)
+        org.junit.Assume.assumeTrue(Stores.hasFileAccess(ctx))
+        val base = realVault()
+        val e = Vault.openWithCode(SafBlobStore(ctx.contentResolver, app.settings.treeUri!!), code).importStream("", "$mark a.txt", ByteArrayInputStream("$mark whole".toByteArray()), -1, 0)
+        val out = File(android.os.Environment.getExternalStorageDirectory(), "Download/clean-out").apply { deleteRecursively(); mkdirs() }
+        val tree = DocumentsContract.buildTreeDocumentUri("com.android.externalstorage.documents", "primary:Download/clean-out")
+        val folder = DocumentsContract.buildDocumentUriUsingTree(tree, "primary:Download/clean-out")
+        val parts = Traces.Parts(ctx, tree, app.settings.treeUri)
+        val list = com.tjshea.vault.core.PartList(File(ctx.noBackupFilesDir, "parts"))
+        // Before the file is made; when it is made but empty; while it is written; a copy whose vault file is gone.
+        val names = List(4) { Traces.newPartName() }
+        for ((i, n) in names.withIndex()) parts.making(folder, n, if (i == 3) "0123456789abcdef0123" else e.blob!!)
+        File(out, names[1]).createNewFile()
+        File(out, names[2]).writeText("$mark half")
+        parts.writing(DocumentsContract.buildDocumentUriUsingTree(tree, "primary:Download/clean-out/${names[2]}"), names[2], e.blob!!)
+        File(out, names[3]).writeText("the only copy")
+        assertEquals("one note for each", 4, list.all().size)
+        Traces.removeParts(ctx)
+        assertEquals(listOf(names[3]), out.list()!!.toList())
+        assertEquals(1, list.all().size)
+        out.deleteRecursively(); base.deleteRecursively()
+        File(ctx.noBackupFilesDir, "parts").delete()
+    }
+
     /** A file whose move was stopped half-way is not counted as moved (Tj might delete the original). */
     @Test fun aStoppedMoveIn_isNotCountedAsDone() {
         val base = TestTreeProvider.base(ctx).apply { deleteRecursively(); mkdirs() }

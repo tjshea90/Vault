@@ -74,6 +74,9 @@ No way found to lose, cut or hide a stored file or an original. Six smaller poin
   older card of that app off the list; the app itself is still there.
 - A kill in the very moment Vault tests whether its folder can be written left an empty `.w-...` file in it (old). The test file now
   always has one name, and the next start removes it.
+- A kill in the first moment of a move out (the copy made, still empty, its note not written yet) left that empty hidden file for good. On the
+  tablet's own storage the note is now written before the copy is made. Through the picker alone (SD card on Android 10) the address is only
+  known once the file is there, so an empty hidden file can still stay in that one moment; it holds nothing.
 - Android 14 and later keep a prepared copy of the app's code in its cache folder (`oat_primary`), for a faster start. The clean-up
   leaves that alone: it holds nothing of any file, and Android would have to make it again after every lock.
 

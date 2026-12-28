@@ -694,23 +694,25 @@ def killed():
     check(not left, f"nothing left after the kills {left}")
     unchanged("no stored byte changed by the kills")
 
-    say("--- a move out killed in the middle")
-    unlock()
-    up_to(f"{MARK} big.bin"); long_press(find(f"^{MARK} big.bin$")); time.sleep(1)
-    m = find("^Move out of Vault$")
-    if m: tap_node(m)
-    else: menu("Move out of Vault")
-    time.sleep(1); tap("(?i)^move out$")
-    # The kill comes from the device itself, a moment after the first file appears there: from here it would be too late.
-    killer = subprocess.Popen(["adb", "shell", f"i=0; while [ -z \"$(ls -A {OUT})\" ] && [ $i -lt 4000 ]; do i=$((i+1)); sleep 0.02; done; sleep 0.15; kill -9 $(pidof {PKG})"])
-    saf_pick("Download/moved_out")
-    killer.wait(timeout=120); time.sleep(1)  # Android needs a moment to see that it is gone; a start before that shows nothing
-    half = sh(f"ls -lA {OUT}").strip()
-    say(f"killed; in the destination: {half}")
-    check(".vault-part-" in half, "the kill left a half-written copy (so this tests something)")
-    start(); wait("Enter your PIN", 15); time.sleep(1.5)
-    check(not sh(f"ls -A {OUT}").strip(), "the next start removed the half-written copy")
-    unchanged("the vault still has the file, unchanged")
+    for wait_s in (0, 1.2):  # in the first moment (the copy is still empty), and while it is being written
+        say(f"--- a move out killed {wait_s} s after its copy was begun")
+        unlock()
+        up_to(f"{MARK} big.bin"); long_press(find(f"^{MARK} big.bin$")); time.sleep(1)
+        m = find("^Move out of Vault$")
+        if m: tap_node(m)
+        else: menu("Move out of Vault")
+        time.sleep(1); tap("(?i)^move out$")
+        # The kill comes from the device itself: from here it would be too late.
+        killer = subprocess.Popen(["adb", "shell", f"i=0; while [ -z \"$(ls -A {OUT})\" ] && [ $i -lt 4000 ]; do i=$((i+1)); sleep 0.02; done; sleep {wait_s}; kill -9 $(pidof {PKG})"])
+        saf_pick("Download/moved_out")
+        killer.wait(timeout=120); time.sleep(1)  # Android needs a moment to see that it is gone; a start before that shows nothing
+        half = sh(f"ls -lA {OUT}").strip()
+        say("killed; in the destination: " + " | ".join(half.splitlines()))
+        check(".vault-part-" in half, "the kill left a half-written copy (so this tests something)")
+        start(); wait("Enter your PIN", 15); time.sleep(1.5)
+        check(not sh(f"ls -A {OUT}").strip(), "the next start removed the half-written copy")
+        unchanged("the vault still has the file, unchanged")
+        sh("input keyevent 3"); time.sleep(1)
 
     say("--- the restart of the device")
     sh("input keyevent 3"); time.sleep(1)

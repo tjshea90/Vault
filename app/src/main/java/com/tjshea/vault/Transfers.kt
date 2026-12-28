@@ -376,16 +376,20 @@ class Transfers(
     private fun exportFile(e: Entry, parentUri: Uri, move: Boolean, job: Job) {
         job.current = e.name
         var made: Uri? = null
+        val temp = Traces.newPartName()
+        var noted: String? = temp // null once [made] is not the noted copy
         try {
-            val temp = Traces.newPartName()
+            val blob = e.blob ?: throw IOException("is not a file")
+            parts?.making(parentUri, temp, blob)
             val part = DocumentsContract.createDocument(cr, parentUri, "application/octet-stream", temp) ?: throw IOException("could not be made there")
             made = part
-            parts?.writing(part, temp, e.blob ?: throw IOException("is not a file"))
+            parts?.writing(part, temp, blob)
             writeAndCheck(e, part, job)
             val named = runCatching { DocumentsContract.renameDocument(cr, part, e.name) }.getOrNull()
             if (named == null) {
                 // This place cannot rename: write it again under its real name.
-                discard(part)
+                discard(part, temp)
+                noted = null
                 made = DocumentsContract.createDocument(cr, parentUri, Files.mime(e.name), e.name) ?: throw IOException("could not be made there")
                 writeAndCheck(e, made, job)
             }
@@ -393,22 +397,22 @@ class Transfers(
             // The new name is on the disk before the vault's copy goes: a power cut now must not leave only a hidden
             // temporary name behind (a rename alone can still be undone by it).
             if (move && named != null) syncToDisk(named)
-            if (named != null) parts?.finished(part)
+            if (named != null) parts?.finished(temp)
             if (move) v.removeAfterExport(e)
             job.doneItems++
         } catch (x: CancelledException) {
             job.cancelled = true
-            made?.let { discard(it) }
+            made?.let { discard(it, noted) }
         } catch (x: Throwable) {
-            made?.let { discard(it) }
+            made?.let { discard(it, noted) }
             job.failed.add("${e.name}: ${x.message ?: "failed"}")
             job.doneItems++
         }
     }
 
     /** Deletes a copy that was not finished; when that fails, its note stays and the next start tries again. */
-    private fun discard(doc: Uri) {
-        if (runCatching { DocumentsContract.deleteDocument(cr, doc) }.getOrDefault(false)) parts?.finished(doc)
+    private fun discard(doc: Uri, noted: String?) {
+        if (runCatching { DocumentsContract.deleteDocument(cr, doc) }.getOrDefault(false) && noted != null) parts?.finished(noted)
     }
 
     private fun sync(fd: java.io.FileDescriptor) {

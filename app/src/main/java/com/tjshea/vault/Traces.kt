@@ -50,24 +50,41 @@ object Traces {
     class Parts(private val c: Context, private val tree: Uri, vaultTree: Uri?) {
         private val cr = c.contentResolver
         private val list = list(c)
-        private val lines = HashMap<Uri, String>()
+        /** The notes of this move that stand now, by the copy's temporary name. */
+        private val lines = HashMap<String, String>()
         private val byPath = Stores.hasFileAccess(c) && Stores.pathOf(tree)?.let { it.isDirectory && Stores.writable(it) } == true
         /** Kept only when it is not the vault's own folder and nothing else holds it already. */
         private val kept: Boolean = !byPath && tree != vaultTree &&
             runCatching { cr.persistedUriPermissions.none { it.uri == tree } }.getOrDefault(false) &&
             runCatching { cr.takePersistableUriPermission(tree, RW) }.isSuccess
 
-        /** Before anything is written into [doc], a new file named [name] (from [newPartName]), made from the stored file [blob]. */
+        /**
+         * Before the new file [name] (from [newPartName]) for the stored file [blob] is made in the folder [parent]. Only where
+         * its path is known already; elsewhere [writing] notes it as soon as it is there (empty until then).
+         */
+        fun making(parent: Uri, name: String, blob: String) {
+            val dir = if (byPath) Stores.pathOfDoc(parent) else null
+            if (dir != null) note(parent, name, File(dir, name).path, blob)
+        }
+
+        /** Before anything is written into [doc], the new file named [name], made from the stored file [blob]. */
         fun writing(doc: Uri, name: String, blob: String) {
             val path = if (byPath) Stores.pathOfDoc(doc)?.path.orEmpty() else ""
+            val noted = lines[name]
+            if (noted != null && noted.split('\t')[3] == path) return
+            finished(name)
+            note(doc, name, path, blob)
+        }
+
+        private fun note(doc: Uri, name: String, path: String, blob: String) {
             val line = listOf(System.currentTimeMillis().toString(), name, doc.toString(), path, if (kept) tree.toString() else "", blob).joinToString("\t")
             if ('\n' in line || line.count { it == '\t' } != 5) return
-            lines[doc] = line
+            lines[name] = line
             list.add(line)
         }
 
-        /** [doc] has its real name now, or is deleted. */
-        fun finished(doc: Uri) { lines.remove(doc)?.let { list.remove(it) } }
+        /** The copy [name] has its real name now, or is deleted, or was never made. */
+        fun finished(name: String) { lines.remove(name)?.let { list.remove(it) } }
 
         /** The move out is over. */
         fun close() { if (kept && lines.isEmpty()) runCatching { cr.releasePersistableUriPermission(tree, RW) } }
