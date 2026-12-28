@@ -428,7 +428,7 @@ class CleanCloseTest {
         val u = VaultProvider.addressFor(v, e)
         assertFalse(Uri.decode(u.toString()).contains("zebra"))
         ctx.contentResolver.query(u, null, null, null, null)!!.use { c -> c.moveToFirst(); assertTrue(Regex("File [0-9a-f]{4}").matches(c.getString(c.getColumnIndex("_display_name")))) }
-        for ((n, x) in mapOf("a.vob" to "vob", "a.JPG" to "jpg", "a.nfo" to "nfo", "a.b c" to "", "noending" to "", "a.docx" to "docx", "a.secretword" to "")) assertEquals(x, Files.knownExt(n))
+        for ((n, x) in mapOf("a.vob" to "vob", "a.JPG" to "jpg", "a.nfo" to "nfo", "a.b c" to "", "noending" to "", "a.docx" to "docx", "a.ovpn" to "ovpn", "a.kdbx" to "kdbx", "a.ass" to "ass", "a.secretword" to "")) assertEquals(x, Files.knownExt(n))
     }
 
     /** Tj types the PIN and leaves before the vault is open: it does not stay open behind their back. */
@@ -441,6 +441,47 @@ class CleanCloseTest {
         assertNotNull(said.poll(20, TimeUnit.SECONDS))
         settle()
         assertNull(app.vault)
+    }
+
+    /** The same when Tj is back before it is open (the screen off and on again): the PIN is asked for again. */
+    @Test fun beingAwayWhileItOpens_locksItAgain_alsoWhenTjIsBack() {
+        startMain()
+        inst.runOnMainSync { app.lock() }
+        settle()
+        val hold = java.util.concurrent.CountDownLatch(1)
+        val said = java.util.concurrent.LinkedBlockingQueue<String>()
+        app.io.execute { hold.await() }
+        inst.runOnMainSync { Unlock.withPin("1234") { said.add(it ?: "open") } }
+        inst.runOnMainSync { app.lock() } // what the screen going off does
+        assertTrue(app.onScreen)
+        hold.countDown()
+        assertNotEquals("open", said.poll(20, TimeUnit.SECONDS))
+        settle()
+        assertNull(app.vault)
+        // And without being away it opens.
+        inst.runOnMainSync { Unlock.withPin("1234") { said.add(it ?: "open") } }
+        assertEquals("open", said.poll(20, TimeUnit.SECONDS))
+        assertNotNull(app.vault)
+    }
+
+    /** Back pressed while a PDF is still being opened. */
+    @Test fun aPdfLeftBeforeItShows_doesNoHarm() {
+        val doc = android.graphics.pdf.PdfDocument()
+        for (n in 1..40) { val pg = doc.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(600, 800, n).create()); pg.canvas.drawText("page $n", 50f, 50f, android.graphics.Paint()); doc.finishPage(pg) }
+        val b = ByteArrayOutputStream().also { doc.writeTo(it); doc.close() }.toByteArray()
+        v.importStream("", "$mark.pdf", ByteArrayInputStream(b), b.size.toLong(), 0)
+        app.settings.lockDelayMs = 60_000L
+        val m = startMain()
+        for (n in 0 until 12) {
+            val mon = inst.addMonitor(ViewerActivity::class.java.name, null, false)
+            inst.runOnMainSync { m.startActivity(ViewerActivity.intent(m, "$mark.pdf", listOf("$mark.pdf"))) }
+            val a = inst.waitForMonitorWithTimeout(mon, 8_000)!!
+            inst.removeMonitor(mon)
+            Thread.sleep(n * 8L)
+            inst.runOnMainSync { a.finish() }
+            waitFor("the viewer to go") { a.isDestroyed }
+        }
+        assertNotNull(app.vault)
     }
 
     /** Android's list of apps closed without a choice: leaving Vault after that locks as always. */

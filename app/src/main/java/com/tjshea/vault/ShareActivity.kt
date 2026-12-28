@@ -84,9 +84,9 @@ class ShareActivity : Activity() {
         val onLock: () -> Unit = { runCatching { p.dialog.dismiss() }; result?.let { runCatching { it.dismiss() }; finish() } }
         app.addLockListener(onLock)
         lockListener = onLock
+        app.running.add(job) // already while it waits for another job, so that a lock stops it too
         app.jobs.execute {
             val t = Transfers(contentResolver, v, app.settings.treeUri, Stores.hasFileAccess(this))
-            app.running.add(job)
             val err = runCatching { t.importUris(uris, "", true, job) }.exceptionOrNull()
             app.running.remove(job)
             Stores.forget(this, t.movedPaths)

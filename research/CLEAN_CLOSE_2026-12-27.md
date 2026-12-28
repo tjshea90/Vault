@@ -57,6 +57,17 @@ Every finding was checked in the code before it was fixed. Numbers as in the rev
 Not changed: the viewer's file list in its intent (system memory only, gone when Vault locks); permissions other apps keep for files Tj picked
 through the system picker (taking them back could cost an unsaved edit).
 
+## Second independent review (2026-12-28, of the fixes above) and what was done
+No way found to lose, cut or hide a stored file or an original. Six smaller points, each checked in the code:
+1. Back pressed before a PDF showed crashed the viewer (old, `work` was shut down already). Fixed.
+2. Endings that Android's list lacks (ovpn, kdbx, ass, gpx...) were no longer passed on. A fixed list of them is (`Files.otherExt`).
+3. Android's own list of apps drops the wish to stay out of the recents. For files that are looked at and that Vault has no
+   viewer for, the list of "Open with" is shown instead, which keeps it (`DefaultApps.asks`).
+4. PIN typed, screen off and on again before the vault was open: it opened without a new PIN. Fixed (`VaultApp.locks`).
+5. A share waiting behind another long job was not stopped by the lock (old). Fixed.
+6. Kept as it is: a music app that stops when its card goes may stop once another app is opened. Its card would show the
+   song's title, and Tj asked for no traces; VLC goes on playing.
+
 ## Steps
 - [x] Read the code, list the traces
 - [x] Code: Wipe, Traces, Thumbs in memory, opaque addresses, dialogs, lock on close

@@ -99,8 +99,17 @@ object DefaultApps {
     /** Vault's own viewer when it has one for [e], else whatever Android opens it with. */
     private fun usual(a: Activity, e: Entry, siblings: List<String>) {
         if (ViewerActivity.modeOf(e.name) != null) a.startActivity(ViewerActivity.intent(a, e.path, siblings))
-        else intentFor(e, typeOf(e.name))?.let { launch(a, it, e) }
+        else intentFor(e, typeOf(e.name))?.let { launch(a, if (groupOf(e.name).look && asks(a, it)) Intent.createChooser(it, "Open with") else it, e) }
     }
+
+    /**
+     * True when Android would show its own list for [i] (what it answers with is none of the apps that open it). That list
+     * drops the wish to stay out of the recent apps; the one of "Open with" keeps it.
+     */
+    private fun asks(a: Activity, i: Intent): Boolean = runCatching {
+        val r = a.packageManager.resolveActivity(i, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo ?: return false
+        a.packageManager.queryIntentActivities(i, PackageManager.MATCH_DEFAULT_ONLY).none { it.activityInfo.packageName == r.packageName && it.activityInfo.name == r.name }
+    }.getOrDefault(false)
 
     /** "Open with": Android's list of the apps that open [e]. */
     fun ask(a: Activity, e: Entry) {

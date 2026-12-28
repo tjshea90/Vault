@@ -13,6 +13,7 @@ object Unlock {
         val app = VaultApp.app
         val s = app.settings
         val wait = s.lockoutLeftMs()
+        val locks = app.locks
         if (wait > 0) { done("Too many wrong tries. Try again in ${(wait + 999) / 1000} s."); return }
         app.io.execute {
             val msg = try {
@@ -30,8 +31,9 @@ object Unlock {
                             "Use Forgot PIN to choose the folder again with your recovery code."
                     } else {
                         val v = Vault.openWithKeys(Stores.open(app, tree), secrets.keys, s.readCache())
-                        // Tj may have left, or turned the screen off, while it was opening: then it is locked again at once.
-                        app.main.post { app.unlocked(v); if (!app.onScreen) app.lock() }
+                        // Tj may have left, or turned the screen off, while it was opening: then it is locked again at
+                        // once, also when Tj is back already.
+                        app.main.post { app.unlocked(v); if (!app.onScreen || app.locks != locks) app.lock() }
                         null
                     }
                 }

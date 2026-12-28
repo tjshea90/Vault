@@ -26,6 +26,18 @@ object Files {
         "heic" to "image/heic", "webp" to "image/webp", "md" to "text/markdown", "srt" to "application/x-subrip",
     )
 
+    /** More endings that stand for a kind of file, which Android's own list may not have. */
+    private val otherExt = setOf(
+        "apkm", "apks", "xapk", "ovpn", "kdb", "kdbx", "db", "db3", "sqlite", "sqlite3", "gpx", "kml", "kmz", "fit", "tcx",
+        "ass", "ssa", "sub", "idx", "m3u", "m3u8", "pls", "xspf", "cue", "mid", "midi", "xm", "s3m",
+        "cb7", "cbt", "azw", "prc", "pdb", "lit", "lrf", "xps", "oxps", "fb2", "djvu",
+        "docm", "dotx", "xlsm", "xlsb", "pptm", "ppsx", "potx", "vsd", "vsdx", "pages", "numbers", "key", "msg", "eml", "pub", "tex",
+        "iso", "img", "bin", "chd", "cso", "nes", "sfc", "smc", "gb", "gbc", "gba", "nds", "3ds", "n64", "z64",
+        "zst", "lz4", "lzma", "cab", "arj", "lzh", "jar", "obb", "torrent",
+        "dwg", "dxf", "step", "stp", "iges", "igs", "stl", "obj", "3mf", "gcode",
+        "psd", "ai", "eps", "svg", "ttf", "otf", "vcf", "ics", "pem", "crt", "cer", "p12", "pfx", "gpg", "pgp", "asc", "sig",
+    )
+
     fun ext(name: String): String {
         val dot = name.lastIndexOf('.')
         return if (dot <= 0 || dot == name.length - 1) "" else name.substring(dot + 1).lowercase(Locale.ROOT)
@@ -35,7 +47,7 @@ object Files {
     fun knownExt(name: String): String {
         val e = ext(name)
         val known = e.length <= 8 && e.all { it in 'a'..'z' || it in '0'..'9' } &&
-            (e in docExt || e in archiveExt || e in extraMime || DefaultApps.knows(e) || ViewerActivity.knowsText(e) || MimeTypeMap.getSingleton().hasExtension(e))
+            (e in docExt || e in archiveExt || e in extraMime || e in otherExt || DefaultApps.knows(e) || ViewerActivity.knowsText(e) || MimeTypeMap.getSingleton().hasExtension(e))
         return if (known) e else ""
     }
 

@@ -289,7 +289,8 @@ class ViewerActivity : Activity() {
                 fd to PdfRenderer(fd)
             }.onFailure { android.util.Log.w("Vault", "pdf failed", it) }.getOrNull()
             ui.post {
-                if (isDestroyed || path != p) { r?.let { (fd, pr) -> work.execute { pr.close(); fd.close() } }; return@post }
+                // On a thread of its own: [work] takes nothing any more once this screen is gone.
+                if (isDestroyed || path != p) { r?.let { (fd, pr) -> Thread { runCatching { pr.close(); fd.close() } }.start() }; return@post }
                 spinner.visibility = View.GONE
                 if (r == null) { failed("This PDF could not be opened (it may be protected with a password)."); return@post }
                 val (fd, pr) = r

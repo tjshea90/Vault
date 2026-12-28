@@ -67,6 +67,9 @@ class VaultApp : Application() {
     private var closing = false
     /** True while a screen of Vault is in front of Tj (or about to be). */
     val onScreen: Boolean get() = started > 0
+    /** How often Vault had to be locked, counted also while it was not open: [Unlock] sees by it that Tj was away meanwhile. */
+    @Volatile var locks = 0
+        private set
     /** Set just before Vault opens another app (a player, the picker) on purpose. Main thread. */
     var externalLaunch = false
         set(v) { field = v; main.removeCallbacks(askedOnly) }
@@ -103,9 +106,9 @@ class VaultApp : Application() {
                 started--
                 if (a is ViewerActivity) viewers--
                 if (started == 0 && closing) { closing = false; lock() }
-                if (started > 0 || vault == null || a.isChangingConfigurations) return
+                if (started > 0 || a.isChangingConfigurations) return
                 val delay = if (externalLaunch) EXTERNAL_GRACE_MS else settings.lockDelayMs
-                if (delay <= 0) lock() else main.postDelayed(lockRunnable, delay)
+                if (delay <= 0) lock() else if (vault != null) main.postDelayed(lockRunnable, delay)
             }
             override fun onActivityCreated(a: Activity, b: Bundle?) { if (a is MainActivity) { mains++; closing = false } }
             override fun onActivityResumed(a: Activity) { if (externalLaunch) main.postDelayed(askedOnly, 4_000) }
@@ -195,7 +198,9 @@ class VaultApp : Application() {
         while ((jobs.activeCount > 0 || jobs.queue.isNotEmpty()) && System.currentTimeMillis() < end) Thread.sleep(100)
     }
 
+    /** On the main thread. */
     fun lock() {
+        locks++
         val v = vault ?: return
         vault = null
         for (j in running) j.cancelled = true
