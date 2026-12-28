@@ -3,6 +3,23 @@
 The entry point for a Claude session or account with no context. Rule: `CLAUDE.md`, "Cut-off handoff rule".
 Keep this file true at every push; `CHECKPOINT.md` keeps the full list of what is done and released.
 
+## NOW IN PROGRESS: encrypted folders with their own passwords (started 2026-12-28)
+Work branch `claude/vault-encrypted-folders` (from `main` at 01f9e2f, = released 1.2.0). Design, findings, reviews, test results and the exact next step:
+`research/ENCRYPTED_FOLDERS_2026-12-28.md` (read its section "Steps" first).
+
+Tj's order, word for word (2026-12-28):
+> Is it possible for the vault app to have certain selected folders which I choose that may or may not have different passwords and a high level of encryption similar to rar files? For example, I could keep my financial documents in highly encrypted folders with their own passwords inside the vault, and any file inside this folder had its file name encrypted as well as strong rar-type file encryption which is essentially unrecoverable without the password? Rar can do this, but I'd like the same functionality inside vault app, and if possible, the files still open and behave like regular files in a file manager. They would be encrypted, not compressed
+
+> Yes Build it, the goal is for selected folders only to have their own password and strong encryption, but no compression. They should still load and work as fast as possible, but have rar level file and file name compression based on the password I set. The rest of the files and folders outside these encrypted ones should behave normally as they already do with no changes.
+
+> Correction, I said "rar level file and file name compression based" but I meant encryption, not compression
+
+What must hold, most important first: (A) no stored file is ever lost or damaged, whatever is cut off; (B) really strong encryption from standard
+building blocks, design reviewed before it is built on; (C) no name or content leaks around the folder; (D) moves, rename, delete, sub-folders, wrong
+password, two folders open at once all worked out; (E) the PC recovery tool restores an encrypted folder with its password; (F) the app says plainly,
+before the first folder is encrypted, that a forgotten password can't be reset and a short one can be guessed. Everything outside encrypted folders stays
+byte for byte and in behaviour as in 1.2.0. Before the release: prove that, measure the speed, test on Android 10 and a new Android, a fresh review.
+
 ## Last job: "clean when closed" and default apps, released as v1.2.0 (2026-12-28)
 Work branch `claude/vault-clean-close-default-apps`, merged into `main`. Traces, decisions, reviews and all test results:
 `research/CLEAN_CLOSE_2026-12-27.md`.
@@ -23,8 +40,7 @@ Tj's request, word for word (2026-12-27, 23:20Z):
 - **Speed profile (Tj asked 2026-12-22 for all his apps):** measured on an Android 10 emulator, 12 runs each, not compiled
   against compiled whole: start 707 / 700 ms, scrolling 90 / 91 ms of processor time: no difference, so nothing was built.
   How it is done where it helps: `tools/SpeedProfile.java` and `SpeedUp` in tjshea90/Portfolio.
-- **In progress:** nothing. Check `git log --oneline -10` and the newest branches first.
-- **Next step:** none until Tj asks.
+- **In progress:** encrypted folders, see the top of this file.
 - **Files touched by the last change:** see `git log -1 --stat`.
 
 ## How to resume
