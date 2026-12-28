@@ -382,6 +382,7 @@ def recents_swipe(label):
         while time.time() < end:
             if PKG not in cards(): return True
             time.sleep(0.2)
+    if PKG not in cards(): return True
     say(f"      Vault's card could not be swiped out: {[str(x) for x in ui() if x.desc or x.text][:20]}")
     return False
 
