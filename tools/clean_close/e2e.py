@@ -5,12 +5,16 @@ a vault is made with the released version and filled with made-up files; it is u
 in VLC, swiped away, killed and restarted. Then: is every stored byte the same, and is any file name left anywhere on
 the device outside the vault? Every made-up name and text holds the word MARK, so a trace is simply found by it.
 
-  e2e.py OLD.apk NEW.apk VLC.apk WORKDIR
+  e2e.py OLD.apk NEW.apk VLC.apk WORKDIR [PART]
+
+PART: use (what the old and the new version leave, the update, speed), vlc (default app, swipes, screen off, VLC open
+already), kill (kills at random moments, moves cut off, restart, everything out again with the code). None: all three.
 """
 import io, os, random, re, subprocess, sys, tarfile, time, zipfile
 import xml.etree.ElementTree as ET
 
 OLD, NEW, VLC, WORK = sys.argv[1:5]
+PART = sys.argv[5] if len(sys.argv) > 5 else ""
 PKG = "com.tjshea.vault"
 MARK = "zebrasecret"
 VAULT = "/sdcard/Download/cache_data"
@@ -139,6 +143,20 @@ def roots():
 
 
 def pid(p=PKG): return sh(f"pidof {p}").strip()
+
+
+def logs(rx, n=25):
+    """The last lines of the device's log that match."""
+    for l in [l for l in adb("logcat", "-b", "all", "-d", timeout=60).splitlines() if re.search(rx, l)][-n:]: say(f"      | {l[:260]}")
+
+
+def in_front(what, secs=10):
+    """Waits until a screen of the app [what] is in front (much quicker than reading the screen)."""
+    end = time.time() + secs
+    while time.time() < end:
+        if re.search(what, sh("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'")): return True
+        time.sleep(0.15)
+    return False
 
 
 def top(): return " ".join(re.findall(r"(?:mResumedActivity|topResumedActivity|ResumedActivity).*?u0 (\S+)", sh("dumpsys activity activities")))
@@ -313,21 +331,28 @@ def traces(where):
     return r
 
 
+def cards(): return [m for m in re.findall(r"realActivity=\{?([\w.]+)/", sh("dumpsys activity recents")) if "launcher" not in m]
+
+
 def recents_swipe(label):
-    """Opens the recent apps and swipes the card [label] out, as a finger does."""
+    """Opens the recent apps and swipes Vault's card out, as a finger does."""
+    if PKG not in cards(): say(f"      no card of Vault: {cards()}"); return False
     sh("input keyevent 187"); time.sleep(2.5)
-    shot(f"recents")
-    ns = ui()
+    shot("recents")
     w, h = size()
     for _ in range(6):
-        c = [n for n in ns if n.desc.startswith(label) and (n.b[2] - n.b[0]) > w * 0.3] or [n for n in ns if n.desc.startswith(label) or n.text == label]
-        if c:
-            n = c[0]
-            sh(f"input swipe {min(max(n.x, 60), w - 60)} {n.y} {min(max(n.x, 60), w - 60)} {max(5, n.y - int(h * 0.62))} 220")
-            return True
-        sh(f"input swipe {w // 4} {h // 2} {w * 3 // 4} {h // 2} 250"); time.sleep(1.2)
         ns = ui()
-    say(f"      no card {label!r} in the recents: {[str(x) for x in ns if x.desc or x.text][:20]}")
+        c = [n for n in ns if n.desc.startswith(label) and (n.b[2] - n.b[0]) > w * 0.3] or [n for n in ns if n.desc.startswith(label) or n.text == label]
+        if c: x, y = min(max(c[0].x, 60), w - 60), c[0].y
+        elif find(r"(?i)^clear all$", ns): x, y = int(w * 0.66), int(h * 0.45)  # Android 10's list names no card; Vault's, the oldest, is beside "Clear all"
+        else: sh(f"input swipe {w // 4} {h // 2} {w * 3 // 4} {h // 2} 250"); time.sleep(1.2); continue
+        shot("recents-card")
+        sh(f"input swipe {x} {y} {x} {max(5, y - int(h * 0.62))} 220")
+        end = time.time() + 5
+        while time.time() < end:
+            if PKG not in cards(): return True
+            time.sleep(0.2)
+    say(f"      Vault's card could not be swiped out: {[str(x) for x in ui() if x.desc or x.text][:20]}")
     return False
 
 
@@ -339,10 +364,10 @@ def up_to(name):
     shot("lost"); raise Lost(f"no {name}: {[str(x) for x in ui() if x.text][:40]}")
 
 
-def calm(most=1.5, secs=120):
+def calm(most=1.5, secs=60):
     """Waits until the device has less to do (after its start it is busy for a while)."""
     end = time.time() + secs
-    while time.time() < end and float(sh("cat /proc/loadavg").split()[0]) > most: time.sleep(3)
+    while time.time() < end and float(sh("cat /proc/loadavg").split()[0]) > most: time.sleep(2)
     say(f"      load {sh('cat /proc/loadavg').strip()}")
 
 
@@ -367,6 +392,25 @@ def cpu():
     if not p: return 0
     f = sh(f"cat /proc/{p}/stat").rsplit(")", 1)[-1].split()
     return int(f[11]) + int(f[12])
+
+
+def playing():
+    """(playing, position in ms) as VLC tells the system."""
+    m = re.search(r"org\.videolan\.vlc.*?state=PlaybackState \{state=(?:\w+\()?(\d+)\)?, position=(\d+)", sh("dumpsys media_session"), re.S)
+    return (m.group(1) == "3", int(m.group(2))) if m else (False, -1)
+
+
+def vlc_alone():
+    """VLC started by itself, its first questions skipped."""
+    sh("am force-stop org.videolan.vlc; am start -n org.videolan.vlc/.StartActivity"); time.sleep(5)
+    for _ in range(6):
+        if "onboarding" not in top(): break
+        n = find(r"(?i)^(skip|done|next)$")
+        if n: tap_node(n)
+        time.sleep(1.5)
+        n = find(r"(?i)^(don.t allow|deny)$")
+        if n: tap_node(n); time.sleep(1)
+    say(f"VLC alone: {top()}")
 
 
 def measure(tag):
@@ -399,8 +443,9 @@ def measure(tag):
 
 # ------------------------------------------------------------ the run
 
-def main():
-    global base
+def prepare():
+    """The files, the apps, and a vault made and filled with the released version."""
+    global base, before, code, want, src, allow
     adb("root"); time.sleep(3); adb("wait-for-device")
     src = f"{WORK}/files"
     if not os.path.isdir(src): make_files(src)
@@ -436,6 +481,8 @@ def main():
     sh("rm -rf /sdcard/src; logcat -b all -c")
     base = traces("before the vault is used (the tablet's own index of the files from before)")
 
+
+def used():
     say("--- used with the released version (what it leaves behind; shows that this test finds traces)")
     unlock()
     go(f"{MARK} photos"); time.sleep(6)
@@ -458,6 +505,8 @@ def main():
     start(); pin(); opened(); time.sleep(1); sh("input keyevent 3"); time.sleep(1)
     measure("1.1.1")
 
+
+def updated():
     say("--- updated to the new version")
     sh("logcat -b all -c")
     say(adb("install", "-r", NEW, timeout=120).strip()[-60:])
@@ -468,8 +517,9 @@ def main():
     shot("after-update-dialogless")
     sh("input keyevent 3"); time.sleep(1.5)
     check(roots() == 0, "leaving locks it")
-    measure("new")
 
+
+def vlc():
     say("--- VLC chosen for videos in the settings")
     unlock()
     menu("Settings"); shot("settings")
@@ -483,10 +533,9 @@ def main():
     time.sleep(7)
     t = top(); shot("vlc-playing-1")
     check("org.videolan.vlc" in t, f"a tap on a video opens VLC (in front: {t})")
-    a = adb("exec-out", "screencap", "-p", text=False); time.sleep(2); b = adb("exec-out", "screencap", "-p", text=False)
-    check(a != b, "the video plays (the picture changes)")
+    check(playing()[0], f"the video plays {playing()}")
     time.sleep(20)
-    check(roots() == 1 and "org.videolan.vlc" in top(), "it goes on playing while Vault is in the background")
+    check(roots() == 1 and "org.videolan.vlc" in top() and playing()[0], f"it goes on playing while Vault is in the background {playing()}")
 
     say("--- Vault swiped out of the recent apps while VLC plays")
     ok = recents_swipe("Vault")
@@ -501,6 +550,7 @@ def main():
     tr = traces("after the swipe, VLC not cleaned")
     check(not any(tr.values()), "no file name of the vault anywhere on the device")
     notes.append("new version left: " + ", ".join(f"{k} {len(v)}" for k, v in tr.items()))
+    say(f"VLC after the lock: {playing()}")
     say("what VLC still has: " + repr(sh("grep -rla 'com.tjshea.vault' /data/data/org.videolan.vlc 2>/dev/null").split())[:600])
     say(sh("grep -rhao 'content://com.tjshea.vault[^\" <]*' /data/data/org.videolan.vlc 2>/dev/null | sort | uniq -c | head")[:600])
     start(); check(wait("Enter your PIN", 15) is not None, "opening Vault again asks for the PIN")
@@ -519,39 +569,55 @@ def main():
     check(roots() == 0, "the screen turned off locks it")
     sh("input keyevent 224"); sh("input keyevent 82"); sh("wm dismiss-keyguard"); time.sleep(1)
 
-    say("--- VLC was open already when a video is opened from Vault (only looked at: its own card stays)")
-    sh("am force-stop org.videolan.vlc; am start -n org.videolan.vlc/.StartActivity"); time.sleep(6); shot("vlc-alone")
-    say(f"in front: {top()}"); sh("input keyevent 3"); time.sleep(1)
+    say("--- VLC was open already when a video is opened from Vault (its own card stays)")
+    vlc_alone(); shot("vlc-alone"); sh("input keyevent 3"); time.sleep(1)
     unlock()
-    if not find(f"^{MARK} short.mkv$"): go(f"{MARK} films")
-    tap(f"^{MARK} short.mkv$"); time.sleep(5); shot("vlc-second"); say(f"in front: {top()}")
+    good = 0
+    for i in range(5):
+        up_to(f"{MARK} short.mkv") if find(f"^{MARK} short.mkv$") else go(f"{MARK} films")
+        sh("logcat -b all -c")
+        tap(f"^{MARK} short.mkv$"); time.sleep(4); shot(f"vlc-second{i}")
+        ok = "VideoPlayer" in top() and playing()[0]; good += ok
+        if not ok: say(f"round {i}: not playing {playing()}; in front {top()}"); logs(r"(?i)vlc|vault|grant|permission", 60)
+        sh("input keyevent 3"); time.sleep(0.7); start(); time.sleep(1.5)
+    check(good == 5, f"a VLC that is open already plays what Vault opens ({good} of 5)")
     sh("input keyevent 3"); time.sleep(1); sh("input keyevent 223"); time.sleep(1.5)
     sh("input keyevent 224"); sh("input keyevent 82"); sh("wm dismiss-keyguard"); time.sleep(1)
     sh("input keyevent 187"); time.sleep(2.5); shot("recents-vlc-was-open"); sh("input keyevent 3"); time.sleep(1)
-    tr = traces("after a video in a VLC that was open already")
+    tr = traces("after videos in a VLC that was open already")
     check(not any(tr.values()), "no file name of the vault anywhere on the device")
     sh("am force-stop org.videolan.vlc")
 
+
+def killed():
     say("--- closed and killed many times, at random moments")
     rnd = random.Random(3)
-    for i in range(14):
-        start()
-        time.sleep(1.2)
+    start(); pin(); opened(); sh("input keyevent 3"); time.sleep(1)
+    was_open = 0
+    for i in range(16):
+        out = start()
+        if not in_front(PKG + "/.MainActivity"):
+            check(False, f"round {i}: Vault comes up after a kill"); say(out); logs(r"am_|ActivityTaskManager|AndroidRuntime"); continue
+        time.sleep(1.0)
         for k in "1234": tap_node(PIN_KEYS[k])
         tap_node(PIN_KEYS["ok"])
         if i % 2:
             time.sleep(rnd.uniform(0, 0.8))
-            sh(f"kill -9 {pid()}")
+            sh(f"kill -9 $(pidof {PKG})")
         else:
-            opened(); time.sleep(rnd.uniform(0, 1.0))
+            o = opened(15); was_open += o; time.sleep(rnd.uniform(0, 1.0))
+            if not o: shot(f"round{i}"); say(f"round {i} did not open: {[str(x) for x in ui() if x.text or x.desc][:12]}")
             sh(f"input keyevent 3; sleep {rnd.uniform(0, 0.25):.2f}; kill -9 $(pidof {PKG})")
-    start(); wait("Enter your PIN", 15); time.sleep(1)
+        time.sleep(0.3)
+    check(was_open >= 6, f"the vault opened again after the kills ({was_open} of 8 rounds)")
+    out = start()
+    if not check(wait("Enter your PIN", 15) is not None, "Vault comes up and asks for the PIN after the kills"): say(out); logs(r"am_|ActivityTaskManager|AndroidRuntime", 60)
     left = [f for f in app_files() if "/cache/" in f or f.endswith(("index.tmp", "parts"))]
     check(not left, f"nothing left after the kills {left}")
     check(stored() == before, "no stored byte changed by the kills")
 
     say("--- a move out killed in the middle")
-    pin(); opened(); time.sleep(1)
+    unlock()
     up_to(f"{MARK} big.bin"); long_press(find(f"^{MARK} big.bin$")); time.sleep(1)
     m = find("^Move out of Vault$")
     if m: tap_node(m)
@@ -605,6 +671,15 @@ def main():
     say(r.stdout.strip()[-300:] + r.stderr.strip()[-300:])
     d = subprocess.run(["diff", "-r", src, f"{WORK}/restored"], capture_output=True, text=True)
     check(d.returncode == 0, f"all {len(want)} files come back byte for byte {d.stdout[:400]}")
+
+
+def main():
+    prepare()
+    if PART in ("", "use"): used()
+    updated()
+    if PART in ("", "use"): measure("new")
+    if PART in ("", "vlc"): vlc()
+    if PART in ("", "kill"): killed()
     crash = [l for l in adb("logcat", "-b", "crash", "-d").splitlines() if PKG in l]
     check(not crash, f"no crash {crash[:3]}")
 
