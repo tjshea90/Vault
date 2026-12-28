@@ -51,16 +51,21 @@ class ScreenshotTest {
         }
     }
 
-    /** The window on top (a dialog), drawn like [shot]. */
-    private fun dialogShot(name: String): android.app.AlertDialog? {
-        Thread.sleep(1500)
-        inst.waitForIdleSync()
+    /** The dialog on top, drawn like [shot]; waits until there is one that is not [not]. */
+    private fun dialogShot(name: String, not: android.app.AlertDialog? = null): android.app.AlertDialog? {
         @Suppress("UNCHECKED_CAST")
         val shown = Ui::class.java.getDeclaredField("shown").apply { isAccessible = true }.get(Ui) as Map<android.app.AlertDialog, *>
         var d: android.app.AlertDialog? = null
+        val end = System.currentTimeMillis() + 10_000
+        while (d == null && System.currentTimeMillis() < end) {
+            Thread.sleep(300)
+            inst.runOnMainSync { d = shown.keys.firstOrNull { it !== not && it.isShowing } }
+        }
+        android.util.Log.i("Vault", "picture $name: ${if (d == null) "no dialog, of ${shown.size}" else "ok"}")
+        Thread.sleep(700)
         inst.runOnMainSync {
-            d = shown.keys.firstOrNull { it.isShowing }
             val v = d?.window?.decorView ?: return@runOnMainSync
+            if (v.width == 0) return@runOnMainSync
             val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
             v.draw(Canvas(b))
             FileOutputStream(File(out, "$name.png")).use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -132,11 +137,12 @@ class ScreenshotTest {
             shot("08-empty-folder")
             inst.runOnMainSync { DefaultApps.settings(a) }
             dialogShot("10-default-apps")?.let { d -> inst.runOnMainSync { d.listView.performItemClick(d.listView.getChildAt(0), 0, 0) } }
-            dialogShot("11-videos-open-with")?.let { d ->
+            val open = dialogShot("11-videos-open-with")
+            open?.let { d ->
                 val last = d.listView.adapter.count - 1
                 inst.runOnMainSync { d.listView.performItemClick(d.listView.getChildAt(last), last, last.toLong()) }
             }
-            dialogShot("12-default-apps-chosen")?.let { d -> inst.runOnMainSync { d.dismiss() } }
+            dialogShot("12-default-apps-chosen", open)?.let { d -> inst.runOnMainSync { d.dismiss() } }
             // Vault's own picker for files and whole folders (with storage access, as after Tj allows it).
             for (p in listOf(android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
                 runCatching { inst.uiAutomation.grantRuntimePermission(ctx.packageName, p) }
