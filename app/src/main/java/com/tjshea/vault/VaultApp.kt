@@ -39,6 +39,8 @@ class VaultApp : Application() {
     val jobs: ThreadPoolExecutor = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, LinkedBlockingQueue()) { r ->
         Thread({ Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND + 1); r.run() }, "vault-job")
     }
+    /** The password step of encrypted folders: slow on purpose, and one at a time (each needs 32 MB for a few seconds). */
+    val slow: ExecutorService by lazy { Executors.newSingleThreadExecutor { r -> Thread(r, "vault-password") } }
     /**
      * Upkeep in the background, one small step at a time: moves files 1.0.3 kept in the open folder into
      * the hidden one, and re-stores files of 1.0.3 and 1.0.4 in the light format of 1.1.0, so they open as fast
@@ -182,7 +184,7 @@ class VaultApp : Application() {
         val nv = runCatching { Vault.openWithKeys(store, v.keys, settings.readCache()) }.getOrNull() ?: return false
         val done = java.util.concurrent.CountDownLatch(1)
         main.post {
-            if (vault === v) { v.onChange = null; unlocked(nv) }
+            if (vault === v) { v.onChange = null; v.boxes.closeAll(); unlocked(nv) }
             done.countDown()
         }
         done.await()
@@ -204,11 +206,14 @@ class VaultApp : Application() {
         val v = vault ?: return
         vault = null
         for (j in running) j.cancelled = true
+        // The keys of encrypted folders are overwritten, and their files leave the index.
+        v.boxes.closeAll()
         main.removeCallbacks(lockRunnable)
         main.removeCallbacks(saveRunnable)
         // The traces first: what is in memory right here, then (before anything else) what is not.
         Thumbs.wipe()
         ImportActivity.forgetThumbs()
+        ViewerActivity.forgetNames()
         val given = VaultProvider.closeOpened()
         io.execute {
             Traces.sweep(this)
@@ -219,6 +224,18 @@ class VaultApp : Application() {
         VaultProvider.notifyLocked(this)
         // Right now when this is the main thread, so nothing of the vault is on a screen that is shown again.
         for (l in lockListeners) if (Looper.myLooper() == Looper.getMainLooper()) l() else main.post(l)
+    }
+
+    /**
+     * Locks one encrypted folder while the vault stays open. Main thread. The names and previews of its files, and the
+     * addresses given to other apps for them, end with it; work under way in it stops at its next step.
+     */
+    fun lockBox(v: Vault, b: com.tjshea.vault.core.Box) {
+        for (j in running) if (b in j.touched) j.cancelled = true
+        v.boxes.close(b)
+        Thumbs.forget(v.boxes.storedNames(b))
+        val given = VaultProvider.closeOpened(b)
+        if (given.isNotEmpty()) io.execute { for (u in given) runCatching { revokeUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
     }
 
     fun addChangeListener(l: () -> Unit) { changeListeners.add(l) }

@@ -29,6 +29,9 @@ import android.widget.SearchView
 import android.widget.TextView
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import com.tjshea.vault.core.Box
+import com.tjshea.vault.core.BoxWork
+import com.tjshea.vault.core.Boxes
 import com.tjshea.vault.core.Entry
 import com.tjshea.vault.core.RecoveryCode
 import com.tjshea.vault.core.Vault
@@ -71,11 +74,18 @@ class MainActivity : Activity() {
     private var mode: ActionMode? = null
     private var clip: List<String>? = null
     private var clipMove = false
+    /** True when what waits to be pasted is in an encrypted folder. */
+    private var clipInBox = false
     /** What the next folder pick is for. */
     private var pendingExport: List<String>? = null
     private var pendingExportMove = false
     private var backCallback: Any? = null
     private var progress: Ui.Progress? = null
+
+    private val encrypted by lazy { EncryptedFolders(this) }
+    /** While a picker is open: the folder that what is picked goes to, and the encrypted folder that is in (its number). */
+    private var importDir: String? = null
+    private var importBox: String? = null
 
     private val adapter = Adapter()
     private val onLock: () -> Unit = { showLock() }
@@ -133,6 +143,7 @@ class MainActivity : Activity() {
         pad.forgot.setOnClickListener { Unlock.forgot(this) }
 
         dirSealed = state?.getString("dirSealed")
+        importBox = state?.getString("importBox")
         app.addLockListener(onLock)
         app.addChangeListener(onChange)
     }
@@ -146,6 +157,7 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
         out.putString("dirSealed", dirSealed)
+        out.putString("importBox", importBox)
     }
 
     override fun onStart() {
@@ -163,7 +175,17 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         super.onStop()
-        app.vault?.let { settings.setLastDir(it.keys, dir) }
+        app.vault?.let { settings.setLastDir(it.keys, outside(it, dir)) }
+    }
+
+    /** What is remembered of [d] outside the vault: of a place in an encrypted folder only the folder that one is in. */
+    private fun outside(v: Vault, d: String): String = v.boxes.over(d)?.let { parentOf(it.path) } ?: d
+
+    /** [d], or the nearest folder above it that is there and open. */
+    private fun nearest(v: Vault, d: String): String {
+        var p = d
+        while (p.isNotEmpty() && (!v.isDir(p) || v.boxes.over(p)?.isOpen == false)) p = parentOf(p)
+        return p
     }
 
     /** Set when [dir] already holds where Tj was (from the saved state or the sealed setting). */
@@ -194,6 +216,10 @@ class MainActivity : Activity() {
         items = emptyList()
         grid.adapter = adapter // set again: the rows kept for scrolling still hold names and pictures
         crumbs.removeAllViews()
+        // Of what is in an encrypted folder nothing is kept here either.
+        shownBox?.let { dir = parentOf(it.path) }
+        shownBox = null
+        if (clipInBox) { clip = null; clipInBox = false }
         actionBar?.title = getString(R.string.app_name)
         actionBar?.subtitle = null
         updateBack()
@@ -215,9 +241,12 @@ class MainActivity : Activity() {
                 pad.msg.text = ""
                 hideLock()
                 restoreDir()
-                if (app.vault?.isDir(dir) != true) dir = ""
+                app.vault?.let { v -> if (!v.isDir(dir)) dir = if (v.boxes.over(dir) != null) nearest(v, dir) else "" }
                 refresh()
-                app.vault?.let { v -> if (v.unreadable > 0) toast("${v.unreadable} stored files could not be read") }
+                app.vault?.let { v ->
+                    if (v.unreadable > 0) toast("${v.unreadable} stored files could not be read")
+                    if (v.boxes.orphans > 0) toast("${v.boxes.orphans} encrypted files have lost the key of their folder. See Settings, About this vault.")
+                }
                 afterOpen()
             } else {
                 pad.msg.text = err
@@ -228,10 +257,13 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ listing
 
-    private fun refresh() {
+    internal fun refresh() {
         val v = app.vault ?: return
-        if (!v.isDir(dir)) dir = parentOf(dir).let { p -> if (v.isDir(p)) p else "" }
-        if (dirKnown && dir != dirInSeal) { dirSealed = settings.sealDir(v.keys, dir); dirInSeal = dir }
+        dir = nearest(v, dir)
+        val inBox = v.boxes.over(dir)
+        val ready = inBox == null || v.boxes.ready(inBox)
+        if (dirKnown && outside(v, dir) != dirInSeal) { dirInSeal = outside(v, dir); dirSealed = settings.sealDir(v.keys, dirInSeal!!) }
+        if (inBox !== shownBox || ready != shownReady) { shownBox = inBox; shownReady = ready; if (query == null) invalidateOptionsMenu() }
         val q = query
         val before = items.map { it.path }
         items = if (!q.isNullOrBlank()) Files.sorted(v.search(q), settings.sort) else Files.sorted(v.children(dir), settings.sort)
@@ -243,7 +275,7 @@ class MainActivity : Activity() {
         actionBar?.subtitle = when (items.size) { 0 -> null; 1 -> "1 item"; else -> "${items.size} items" }
         empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
         emptyText.text = when {
-            !q.isNullOrBlank() -> "Nothing matches \"$q\""
+            !q.isNullOrBlank() -> "Nothing matches \"$q\"" + if (v.boxes.list().any { !it.isOpen }) "\n\nLocked encrypted folders are not searched." else ""
             dir.isEmpty() && Stores.sharedFolder(settings.treeUri) -> "Your vault is empty\n\nAdd files and whole folders here."
             dir.isEmpty() -> "Your vault is empty\n\nAdd files and whole folders here, or move them with File Manager+ into the folder \"${v.store.label}\": Vault hides them when you open it."
             else -> "This folder is empty"
@@ -256,7 +288,7 @@ class MainActivity : Activity() {
 
     private fun buildCrumbs(q: String?) {
         crumbs.removeAllViews()
-        if (!q.isNullOrBlank()) { addCrumb("Results in the whole vault", null, true); return }
+        if (!q.isNullOrBlank()) { addCrumb("Results in the whole vault" + if (app.vault?.boxes?.list()?.any { !it.isOpen } == true) ", without locked folders" else "", null, true); return }
         addCrumb(getString(R.string.root_title), "", dir.isEmpty())
         if (dir.isNotEmpty()) {
             val parts = dir.split('/')
@@ -285,7 +317,20 @@ class MainActivity : Activity() {
         crumbs.addView(t, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
     }
 
-    private fun go(path: String) {
+    /** The encrypted folder that is shown, or that the shown folder is in; the menu follows it. */
+    private var shownBox: Box? = null
+    private var shownReady = true
+
+    /** [b] was locked: nothing of it stays on the screen or waiting to be pasted. */
+    internal fun boxLocked(b: Box) {
+        if (clip?.any { it != b.path && isInside(it, b.path) } == true) clip = null
+        mode?.finish()
+        app.vault?.let { dir = nearest(it, dir) }
+        grid.adapter = adapter // set again: the rows kept for scrolling still hold names and pictures
+        refresh()
+    }
+
+    internal fun go(path: String) {
         mode?.finish()
         if (query != null) searchItem?.collapseActionView()
         dir = path
@@ -320,7 +365,8 @@ class MainActivity : Activity() {
             val e = items[p]
             name.text = e.name
             val where = if (query != null && e.parent.isNotEmpty()) " · in ${e.parent.substringAfterLast('/')}" else ""
-            info.text = if (e.isDir) {
+            val box = e.box?.takeIf { e.isBox }
+            info.text = if (box != null) encrypted.about(app.vault ?: return v, box) + where else if (e.isDir) {
                 val n = app.vault?.children(e.path)?.size ?: 0
                 (when (n) { 0 -> "Empty"; 1 -> "1 item"; else -> "$n items" }) + where
             } else if (isGrid) Files.size(e.size) else "${Files.size(e.size)} · ${Files.date(e.modified)}$where"
@@ -329,7 +375,7 @@ class MainActivity : Activity() {
                 icon.scaleType = ImageView.ScaleType.FIT_CENTER
                 val pad = if (isGrid) dp(26) else dp(10)
                 icon.setPadding(pad, pad, pad, pad)
-                icon.setImageResource(kind.icon)
+                icon.setImageResource(if (box == null) kind.icon else if (box.isOpen) R.drawable.ic_folder_unlocked else R.drawable.ic_folder_locked)
                 icon.imageTintList = ColorStateList.valueOf(getColor(kind.color))
             }
             return v
@@ -339,6 +385,7 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------ open
 
     private fun open(e: Entry) {
+        if (e.isBox) { encrypted.open(e.box!!) { go(e.box.path) }; return }
         if (e.isDir) { go(e.path); return }
         DefaultApps.open(this, e, items.filter { !it.isDir }.map { it.path })
     }
@@ -372,6 +419,12 @@ class MainActivity : Activity() {
             setIcon(if (g) R.drawable.ic_list else R.drawable.ic_grid)
             title = if (g) "List view" else "Grid view"
         }
+        val b = shownBox?.takeIf { it.isOpen }
+        menu.findItem(R.id.m_box_lock)?.isVisible = b != null
+        menu.findItem(R.id.m_box_finish)?.apply {
+            isVisible = b != null && app.vault?.boxes?.ready(b) == false
+            title = if (b?.turningOff == true) "Finish turning encryption off" else "Finish encrypting"
+        }
         return super.onPrepareOptionsMenu(menu)
     }
 
@@ -381,6 +434,8 @@ class MainActivity : Activity() {
             R.id.m_view -> { settings.grid = !settings.grid; applyView(); invalidateOptionsMenu(); refresh() }
             R.id.m_sort -> sortDialog()
             R.id.m_new_folder -> newFolder()
+            R.id.m_box_lock -> shownBox?.let { encrypted.lock(it) }
+            R.id.m_box_finish -> shownBox?.let { encrypted.goOn(it) }
             R.id.m_select_all -> { for (i in items.indices) grid.setItemChecked(i, true) }
             R.id.m_export_all -> exportAsk(app.vault!!.children("").map { it.path }, everything = true)
             R.id.m_settings -> settingsDialog()
@@ -417,12 +472,14 @@ class MainActivity : Activity() {
         pm.menu.add(0, 2, 1, "Add from another app")
         if (!Stores.hasFileAccess(this)) pm.menu.add(0, 4, 2, "Add a folder")
         pm.menu.add(0, 3, 3, "New folder")
+        if (app.vault?.boxes?.over(dir) == null) pm.menu.add(0, 5, 4, "New encrypted folder")
         pm.setOnMenuItemClickListener {
             when (it.itemId) {
                 1 -> addFromTablet()
                 2 -> pickFiles()
                 3 -> newFolder()
                 4 -> pickTree(REQ_TREE_IN)
+                5 -> encrypted.create(dir)
             }
             true
         }
@@ -442,7 +499,10 @@ class MainActivity : Activity() {
         }
         val vaultDir = (app.vault?.store as? com.tjshea.vault.core.FileBlobStore)?.dir?.path ?: settings.treeUri?.let { Stores.pathOf(it)?.path }
         app.externalLaunch = false
-        startActivityForResult(ImportActivity.intent(this, if (dir.isEmpty()) "Vault" else dir.substringAfterLast('/'), vaultDir), REQ_PICK_IN)
+        goingTo()
+        // Android keeps this title: of a place in an encrypted folder only that one's own name.
+        val name = app.vault?.boxes?.over(dir)?.name ?: dir.substringAfterLast('/')
+        startActivityForResult(ImportActivity.intent(this, name.ifEmpty { "Vault" }, vaultDir), REQ_PICK_IN)
     }
 
     private fun pickFiles() {
@@ -455,7 +515,32 @@ class MainActivity : Activity() {
         startPicker(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(EXCLUDE_SELF, true), req)
     }
 
+    /** Notes where what is about to be picked goes. */
+    private fun goingTo() {
+        importDir = dir
+        importBox = app.vault?.boxes?.over(dir)?.id
+    }
+
+    /**
+     * Runs [then] with the folder that what was picked goes to. When that is in an encrypted folder which was locked
+     * meanwhile, its password is asked first: what was meant for it never lands in a normal folder.
+     */
+    private fun into(then: (String) -> Unit) {
+        val v = app.vault ?: return
+        val id = importBox
+        val d = importDir
+        importBox = null
+        importDir = null
+        if (id == null) { then(dir); return }
+        val b = v.boxes.list().firstOrNull { it.id == id }
+        if (b == null) { toast("That encrypted folder is gone, so nothing was added"); return }
+        encrypted.open(b, "What you picked goes into this folder.", { toast("Nothing was added") }) {
+            then(d?.takeIf { v.isDir(it) && v.boxes.over(it) === b } ?: b.path)
+        }
+    }
+
     private fun startPicker(i: Intent, req: Int) {
+        if (req != REQ_TREE_OUT) goingTo()
         app.externalLaunch = true
         try { startActivityForResult(i, req) } catch (e: ActivityNotFoundException) { app.externalLaunch = false; toast("The file picker is not available") }
     }
@@ -472,19 +557,19 @@ class MainActivity : Activity() {
                 val paths = data.getStringArrayListExtra(ImportActivity.EXTRA_PATHS).orEmpty().map { java.io.File(it) }
                 val move = data.getBooleanExtra(ImportActivity.EXTRA_MOVE, true)
                 if (paths.isEmpty()) return
-                val target = dir
-                runJob(if (move) "Moving into Vault" else "Copying into Vault", if (move) "Moved into Vault" else "Copied into Vault") { v, job ->
-                    val t = transfers(v)
-                    try { t.importPaths(paths, target, move, job) } finally { Stores.forget(this, t.movedPaths) }
+                into { target ->
+                    runJob(if (move) "Moving into Vault" else "Copying into Vault", if (move) "Moved into Vault" else "Copied into Vault", boxesOf(target)) { v, job ->
+                        val t = transfers(v)
+                        try { t.importPaths(paths, target, move, job) } finally { Stores.forget(this, t.movedPaths) }
+                    }
                 }
             }
             REQ_FILES -> {
                 val uris = ArrayList<Uri>()
                 data.clipData?.let { c -> for (i in 0 until c.itemCount) uris.add(c.getItemAt(i).uri) }
                 if (uris.isEmpty()) data.data?.let { uris.add(it) }
-                if (uris.isNotEmpty()) importAsk(uris.size.let { if (it == 1) "1 file" else "$it files" }) { move ->
-                    val target = dir
-                    runJob("Moving into Vault", if (move) "Moved into Vault" else "Copied into Vault") { v, job ->
+                if (uris.isNotEmpty()) importAsk(uris.size.let { if (it == 1) "1 file" else "$it files" }) { move, target ->
+                    runJob("Moving into Vault", if (move) "Moved into Vault" else "Copied into Vault", boxesOf(target)) { v, job ->
                         val t = transfers(v)
                         try { t.importUris(uris, target, move, job) } finally { Stores.forget(this, t.movedPaths) }
                     }
@@ -492,9 +577,8 @@ class MainActivity : Activity() {
             }
             REQ_TREE_IN -> {
                 val tree = data.data ?: return
-                importAsk("this folder and everything in it") { move ->
-                    val target = dir
-                    runJob("Moving into Vault", if (move) "Moved into Vault" else "Copied into Vault") { v, job ->
+                importAsk("this folder and everything in it") { move, target ->
+                    runJob("Moving into Vault", if (move) "Moved into Vault" else "Copied into Vault", boxesOf(target)) { v, job ->
                         val t = transfers(v)
                         try { t.importTree(tree, target, move, job) } finally { Stores.forget(this, t.movedPaths) }
                     }
@@ -505,7 +589,7 @@ class MainActivity : Activity() {
                 val paths = pendingExport ?: return
                 val move = pendingExportMove
                 pendingExport = null
-                runJob(if (move) "Moving out of Vault" else "Saving copies", if (move) "Moved out of Vault" else "Copies saved") { v, job ->
+                runJob(if (move) "Moving out of Vault" else "Saving copies", if (move) "Moved out of Vault" else "Copies saved", boxesOf(*paths.toTypedArray())) { v, job ->
                     val parts = Traces.Parts(applicationContext, tree, settings.treeUri)
                     try { transfers(v).export(paths, tree, move, job, parts) } finally { parts.close() }
                 }
@@ -614,20 +698,32 @@ class MainActivity : Activity() {
 
     private var inboxBusy = false
 
-    private fun importAsk(what: String, go: (Boolean) -> Unit) {
+    private fun importAsk(what: String, go: (Boolean, String) -> Unit) = into { target ->
         Ui.dialog(this).setTitle("Move into Vault?")
-            .setMessage("Move $what into ${if (dir.isEmpty()) "Vault" else dir.substringAfterLast('/')}? Each original is removed only after its copy in the vault is checked.")
-            .setPositiveButton("Move") { _, _ -> go(true) }
-            .setNeutralButton("Copy, keep originals") { _, _ -> go(false) }
+            .setMessage("Move $what into ${if (target.isEmpty()) "Vault" else target.substringAfterLast('/')}? Each original is removed only after its copy in the vault is checked.")
+            .setPositiveButton("Move") { _, _ -> go(true, target) }
+            .setNeutralButton("Copy, keep originals") { _, _ -> go(false, target) }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
+    /** The open encrypted folders that work on [paths] reads from or writes to. */
+    private fun boxesOf(vararg paths: String): List<Box> {
+        val v = app.vault ?: return emptyList()
+        return paths.flatMap { p -> listOfNotNull(v.boxes.over(p)) + v.boxes.under(p) }.filter { it.isOpen }.distinct()
+    }
+
     private fun exportAsk(paths: List<String>, everything: Boolean = false) {
         if (paths.isEmpty()) { toast("The vault is empty"); return }
+        val v = app.vault ?: return
         val what = if (everything) "everything" else if (paths.size == 1) "\"${paths[0].substringAfterLast('/')}\"" else "${paths.size} items"
+        val shut = paths.flatMap { v.boxes.under(it) }.filter { !it.isOpen }
+        // A locked folder alone: open it first. Among other things it is left where it is, and said so.
+        if (paths.size == 1 && shut.any { it.path == paths[0] }) { encrypted.open(shut[0], "To move it out of Vault.") { exportAsk(paths) }; return }
+        val more = (if (boxesOf(*paths.toTypedArray()).isNotEmpty()) "\n\nFiles from an encrypted folder are no longer encrypted there." else "") +
+            if (shut.isNotEmpty()) "\n\nLocked encrypted folders stay in the vault: ${shut.joinToString { "\"${it.name}\"" }}. Open them first to take them along." else ""
         Ui.dialog(this).setTitle("Move out of Vault")
-            .setMessage("Pick a folder for $what. Files are written back as normal files, checked, and only then removed from the vault (or kept, if you save copies).")
+            .setMessage("Pick a folder for $what. Files are written back as normal files, checked, and only then removed from the vault (or kept, if you save copies).$more")
             .setPositiveButton("Move out") { _, _ -> pendingExport = paths; pendingExportMove = true; pickTree(REQ_TREE_OUT) }
             .setNeutralButton("Save copies") { _, _ -> pendingExport = paths; pendingExportMove = false; pickTree(REQ_TREE_OUT) }
             .setNegativeButton("Cancel", null)
@@ -637,9 +733,10 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------ jobs
 
     /** Runs a long job with a progress dialog and the screen kept on, then says how it went. */
-    private fun runJob(title: String, doneWord: String, after: () -> Unit = {}, work: (Vault, Job) -> Unit) {
+    internal fun runJob(title: String, doneWord: String, boxes: List<Box> = emptyList(), after: () -> Unit = {}, work: (Vault, Job) -> Unit) {
         val v = app.vault ?: return
         val job = Job(title)
+        job.touched.addAll(boxes)
         app.running.add(job)
         val p = Ui.Progress(this, title) { job.cancelled = true }
         progress = p
@@ -677,17 +774,30 @@ class MainActivity : Activity() {
     private fun report(job: Job, doneWord: String, error: Throwable?) {
         if (isFinishing) return
         val ok = job.doneItems - job.failed.size
+        val head = "$doneWord: ${if (ok == 1) "1 file" else "$ok files"}"
+        if (saying(job, error).isEmpty()) { toast(head); return }
+        val show = { Ui.message(this, head, saying(job, error).joinToString("\n\n")); Unit }
+        // Vault locked meanwhile: the names wait for the PIN too.
+        if (app.vault == null) waiting.add(show) else show()
+    }
+
+    /** What there is to say about a job that ended. Asked for when it is shown: a folder locked by then has its files' names left out. */
+    private fun saying(job: Job, error: Throwable?): List<String> {
         val lines = ArrayList<String>()
+        if (job.touched.any { !it.isOpen }) {
+            if (error != null) lines.add("Something went wrong")
+            if (job.cancelled) lines.add("Stopped, because the encrypted folder was locked. What was finished stays done; nothing is half-moved.")
+            if (job.stoppedForSpace) lines.add("Stopped because the storage is full. Nothing was lost.")
+            if (job.kept.isNotEmpty()) lines.add("${job.kept.size} of the originals could not be removed, so delete them yourself.")
+            if (job.failed.isNotEmpty()) lines.add("Not done: ${job.failed.size}")
+            return lines + job.notes
+        }
         if (error != null) lines.add(error.message ?: "Something went wrong")
         if (job.cancelled) lines.add("Stopped. What was finished stays done; nothing is half-moved.")
         if (job.stoppedForSpace) lines.add("Stopped because the storage is full. Free some space and try again; nothing was lost.")
         if (job.kept.isNotEmpty()) lines.add("These are safely in the vault, but their originals could not be removed, so delete them yourself:\n" + job.kept.take(15).joinToString("\n") { "• $it" } + if (job.kept.size > 15) "\n…and ${job.kept.size - 15} more" else "")
         if (job.failed.isNotEmpty()) lines.add("Not done:\n" + job.failed.take(15).joinToString("\n") { "• $it" } + if (job.failed.size > 15) "\n…and ${job.failed.size - 15} more" else "")
-        val head = "$doneWord: ${if (ok == 1) "1 file" else "$ok files"}"
-        if (lines.isEmpty()) { toast(head); return }
-        val show = { Ui.message(this, head, lines.joinToString("\n\n")); Unit }
-        // Vault locked meanwhile: the names wait for the PIN too.
-        if (app.vault == null) waiting.add(show) else show()
+        return lines + job.notes
     }
 
     /** What has to wait for the PIN: reports of long jobs that ended after Vault locked, and what was picked meanwhile. In memory only. */
@@ -713,7 +823,14 @@ class MainActivity : Activity() {
             val one = grid.checkedItemCount == 1
             menu.findItem(R.id.s_rename).isVisible = one
             menu.findItem(R.id.s_info).isVisible = one
-            menu.findItem(R.id.s_open_with).isVisible = one && selected().firstOrNull()?.isDir == false
+            val sel = if (one) selected().firstOrNull() else null
+            menu.findItem(R.id.s_open_with).isVisible = sel?.isDir == false
+            val v = app.vault
+            val box = sel?.box?.takeIf { sel.isBox }
+            menu.findItem(R.id.s_encrypt).isVisible = v != null && sel != null && sel.isDir && v.boxes.over(sel.path) == null
+            menu.findItem(R.id.s_box_lock).isVisible = box?.isOpen == true
+            menu.findItem(R.id.s_box_password).isVisible = box != null
+            menu.findItem(R.id.s_box_off).isVisible = box != null
             return true
         }
         override fun onItemCheckedStateChanged(m: ActionMode, position: Int, id: Long, checked: Boolean) {
@@ -728,12 +845,17 @@ class MainActivity : Activity() {
                 R.id.s_copy, R.id.s_move -> {
                     clip = sel.map { it.path }
                     clipMove = item.itemId == R.id.s_move
+                    clipInBox = sel.any { e -> !e.isBox && app.vault?.boxes?.over(e.path) != null }
                     updatePasteBar()
                 }
                 R.id.s_delete -> deleteAsk(sel)
                 R.id.s_rename -> rename(sel[0])
                 R.id.s_export -> exportAsk(sel.map { it.path })
                 R.id.s_open_with -> DefaultApps.ask(this@MainActivity, sel[0])
+                R.id.s_encrypt -> encryptAsk(sel[0])
+                R.id.s_box_lock -> sel[0].box?.let { encrypted.lock(it) }
+                R.id.s_box_password -> sel[0].box?.let { encrypted.changePassword(it) }
+                R.id.s_box_off -> sel[0].box?.let { encrypted.turnOff(it) }
                 R.id.s_info -> info(sel[0])
             }
             m.finish()
@@ -755,22 +877,47 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.pasteHere).isEnabled = !blocked
     }
 
+    private fun encryptAsk(e: Entry) {
+        val v = app.vault ?: return
+        val in1 = v.boxes.under(e.path).firstOrNull()
+        if (in1 != null) Ui.message(this, "Not possible", "\"${e.name}\" holds the encrypted folder \"${in1.name}\". An encrypted folder can't be inside another one, so move that one out first.")
+        else encrypted.encrypt(e)
+    }
+
     private fun paste() {
         val c = clip ?: return
         val move = clipMove
         val target = dir
+        val v = app.vault ?: return
+        val leaving = v.crossesBox(c, target) && c.any { v.boxes.at(it) == null && v.boxes.over(it) != null }
+        if (leaving && v.boxes.over(target) == null) {
+            Ui.confirm(this, if (move) "Move out of the encrypted folder?" else "Copy out of the encrypted folder?",
+                "These files will no longer be protected by the folder's password${if (move) "" else " where the copies are"}.", if (move) "Move" else "Copy") { paste(c, move, target) }
+        } else paste(c, move, target)
+    }
+
+    private fun paste(c: List<String>, move: Boolean, target: String) {
         clip = null
         updatePasteBar()
-        runJob(if (move) "Moving" else "Copying", if (move) "Moved" else "Copied") { v, job ->
+        runJob(if (move) "Moving" else "Copying", if (move) "Moved" else "Copied", boxesOf(target, *c.toTypedArray())) { v, job ->
+            // Over the border of an encrypted folder every file is written anew, also when it is moved.
+            val anew = !move || v.crossesBox(c, target)
             job.totalItems = c.size
-            job.totalBytes = if (move) 0 else c.sumOf { p -> v.entry(p)?.let { e -> if (e.isDir) v.descendants(e.path).sumOf { it.size } else e.size } ?: 0L }
+            job.totalBytes = if (!anew) 0 else c.sumOf { p -> v.entry(p)?.let { e -> if (e.isDir) v.descendants(e.path).sumOf { it.size } else e.size } ?: 0L }
             job.current = if (c.size == 1) c[0].substringAfterLast('/') else "${c.size} items"
-            if (move) job.doneItems = v.move(c, target)
-            else job.doneItems = v.copy(c, target, { n -> job.add(n) }, { job.cancelled })
+            try {
+                if (move) job.doneItems = v.move(c, target, BoxWork({ n -> job.current = n }, { n -> job.add(n) }, { job.cancelled }))
+                else job.doneItems = v.copy(c, target, { n -> job.add(n) }, { job.cancelled })
+            } catch (e: com.tjshea.vault.core.CancelledException) {
+                job.cancelled = true
+            }
         }
     }
 
     private fun deleteAsk(sel: List<Entry>) {
+        val vv = app.vault ?: return
+        val boxes = sel.flatMap { vv.boxes.under(it.path) }.distinct()
+        if (boxes.isNotEmpty()) { deleteBoxesAsk(vv, sel, boxes); return }
         val what = if (sel.size == 1) "\"${sel[0].name}\"" else "${sel.size} items"
         val folders = sel.any { it.isDir }
         val names = if (sel.size == 1) "" else sel.take(8).joinToString("\n") { "• " + it.name + if (it.isDir) "/" else "" } +
@@ -779,6 +926,20 @@ class MainActivity : Activity() {
             val v = app.vault ?: return@confirm
             app.io.execute {
                 val r = runCatching { v.delete(sel.map { it.path }) }
+                app.main.post { r.exceptionOrNull()?.let { toast(it.message ?: "Could not delete") }; refresh() }
+            }
+        }
+    }
+
+    /** Deleting an encrypted folder, or something that holds one: possible without its password, so it is said in full. */
+    private fun deleteBoxesAsk(v: Vault, sel: List<Entry>, boxes: List<Box>) {
+        val list = boxes.joinToString("\n") { b -> val (n, size) = v.boxes.stored(b); "• \"${b.name}\", ${if (b.isOpen) "open" else "locked"}: ${if (n == 1) "1 stored file" else "$n stored files"}, ${Files.size(size)}" }
+        val others = sel.filter { e -> boxes.none { it.path == e.path } }
+        val more = if (others.isEmpty()) "" else "\n\nAlso deleted: " + others.take(8).joinToString { "\"${it.name}\"" } + if (others.size > 8) " and ${others.size - 8} more" else ""
+        Ui.confirm(this, if (boxes.size == 1) "Delete an encrypted folder?" else "Delete ${boxes.size} encrypted folders?",
+            "$list$more\n\nEverything in ${if (boxes.size == 1) "it" else "them"} is removed for good. There is no bin, and the password does not bring it back.", "Delete for good", danger = true) {
+            app.io.execute {
+                val r = runCatching { v.delete(sel.map { it.path }, withBoxes = true) }
                 app.main.post { r.exceptionOrNull()?.let { toast(it.message ?: "Could not delete") }; refresh() }
             }
         }
@@ -799,11 +960,17 @@ class MainActivity : Activity() {
         val v = app.vault ?: return
         val sb = StringBuilder()
         sb.append("Where: ").append(if (e.parent.isEmpty()) "Vault" else "Vault/${e.parent}").append('\n')
-        if (e.isDir) {
+        val box = v.boxes.over(e.path)
+        if (box != null) sb.append(if (e.isBox) "Encrypted folder with a password of its own, ${if (box.isOpen) "open" else "locked"}\n" else "Encrypted, in \"${box.name}\"\n")
+        if (e.isBox && !box!!.isOpen) {
+            val (n, size) = v.boxes.stored(box)
+            sb.append("Holds: ${if (n == 1) "1 stored file or folder" else "$n stored files and folders"}\nSize: ${Files.size(size)}\n")
+        } else if (e.isDir) {
             val all = v.descendants(e.path)
             val files = all.count { !it.isDir }
             sb.append("Holds: $files files, ${all.size - files} folders\n")
             sb.append("Size: ").append(Files.size(all.sumOf { it.size })).append('\n')
+            v.boxes.under(e.path).count { !it.isOpen }.let { if (it > 0) sb.append(if (it == 1) "Not counted: a locked encrypted folder in it\n" else "Not counted: $it locked encrypted folders in it\n") }
         } else {
             sb.append("Type: ").append(Files.mime(e.name)).append('\n')
             sb.append("Size: ").append(Files.size(e.size)).append(" (").append(e.size).append(" bytes)\n")
@@ -843,14 +1010,19 @@ class MainActivity : Activity() {
                     val speed = runCatching { Vault.scrambleSpeed() }.getOrDefault(0.0)
                     val left = v.olderFormat()
                     val skipped = v.upgradeSkipped()
+                    val boxes = v.boxes.list()
+                    val boxSpeed = if (boxes.isEmpty()) 0.0 else runCatching { Boxes.speed() }.getOrDefault(0.0)
                     val text = "Folder: ${Stores.describe(settings.treeUri, v.store.label)}\nFiles: ${v.descendants("").count { !it.isDir }}\nSize: ${Files.size(v.totalBytes())}" +
                         (if (free >= 0) "\nFree space: ${Files.size(free)}" else "") +
                         "\nStorage access: " + (if (v.store is com.tjshea.vault.core.FileBlobStore) "direct (fastest)" else "through the file picker") +
                         (if (speed > 0) "\nUnscrambling speed on this device: ${"%.0f".format(speed)} MB a second" else "") +
+                        (if (boxes.isNotEmpty()) "\n\nEncrypted folders: ${boxes.size}, ${boxes.count { it.isOpen }} open now, together ${Files.size(boxes.sumOf { v.boxes.stored(it).second })}. What is in locked ones is not counted above." +
+                            (if (boxSpeed > 0) " This device opens ${"%.0f".format(boxSpeed)} MB of encrypted files a second." else "") else "") +
+                        (if (v.boxes.orphans > 0) "\n\n${v.boxes.orphans} encrypted files belong to a folder whose key is missing, so not even its password opens them. If you have an older copy of the vault folder, the key may be in it." else "") +
                         (if (left.isNotEmpty()) "\n\n${left.size} files saved by an older version are being re-stored in the new, lighter format in the background, one at a time, so they open as fast as new ones. They open normally meanwhile." else "") +
                         (if (skipped > 0) "\n${skipped} of them must wait for more free space (each needs room for a second copy while it is redone)." else "") +
                         (if (Stores.sharedFolder(settings.treeUri)) "\n\nThis vault sits in a folder other apps also use, so Vault never hides what is put there by itself. To add a lot at once, use Add files and folders." else "\n\nTo add a lot at once with File Manager+: move files or whole folders into the folder \"${v.store.label}\". Vault hides them the next time you open it.") +
-                        "\n\nEverything is kept with random names in a hidden folder inside that folder; names are sealed, and the start and end of every file are scrambled so nothing can be opened or previewed. If this app is removed or breaks, reinstall it, choose \"I have a recovery code\", pick the same folder and type the code. The folder can also be read on a computer with the recovery tool (see the README)."
+                        "\n\nEverything is kept with random names in a hidden folder inside that folder; names are sealed, and the start and end of every file are scrambled so nothing can be opened or previewed. In encrypted folders all of every file is encrypted with the folder's password. If this app is removed or breaks, reinstall it, choose \"I have a recovery code\", pick the same folder and type the code. The folder can also be read on a computer with the recovery tool (see the README)."
                     app.main.post { if (!isFinishing && app.vault === v) Ui.message(this, "About this vault", text) }
                 }
             }
@@ -888,7 +1060,8 @@ class MainActivity : Activity() {
             setPadding(dp(24), dp(8), dp(24), 0)
             addView(t)
             addView(TextView(context).apply {
-                text = "This code opens your files if the app is removed, breaks, or you forget the PIN. Keep it written down somewhere safe, not on this tablet."
+                text = "This code opens your files if the app is removed, breaks, or you forget the PIN. Keep it written down somewhere safe, not on this tablet." +
+                    if (app.vault?.boxes?.list()?.isNotEmpty() == true) "\n\nIt does not open encrypted folders: each of them needs its own password besides." else ""
                 setTextColor(getColor(R.color.text2))
                 setPadding(0, dp(12), 0, 0)
             })
@@ -907,8 +1080,9 @@ class MainActivity : Activity() {
     }
 
     private fun checkAll() {
-        runJob("Checking every file", "Checked") { v, job ->
+        runJob("Checking every file", "Checked", boxesOf("")) { v, job ->
             val files = v.descendants("").filter { !it.isDir }
+            v.boxes.list().count { !it.isOpen }.let { n -> if (n > 0) job.notes.add(if (n == 1) "One encrypted folder is locked and was not checked. Open it first to check it too." else "$n encrypted folders are locked and were not checked. Open them first to check them too.") }
             job.totalItems = files.size
             job.totalBytes = files.sumOf { it.size }
             for (e in files) {
@@ -916,6 +1090,7 @@ class MainActivity : Activity() {
                 job.current = e.name
                 try {
                     v.reader(e).use { r ->
+                        if (r is com.tjshea.vault.core.BoxReader) r.checkEmpty()
                         val buf = ByteArray(128 * 1024)
                         var pos = 0L
                         while (pos < e.size) {

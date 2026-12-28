@@ -50,6 +50,8 @@ fun isInside(path: String, dir: String): Boolean = dir.isEmpty() || path == dir 
 /** Reads a file's real content at any position. */
 abstract class ContentReader(val size: Long) : AutoCloseable {
     abstract fun read(pos: Long, buf: ByteArray, off: Int, len: Int): Int
+    /** False once it reads nothing any more, because its encrypted folder was locked. */
+    open val usable: Boolean get() = true
 
     fun inputStream(): InputStream = object : InputStream() {
         private var pos = 0L
@@ -536,13 +538,14 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
         (byPath.values.filter { it.isDir }.map { it.path } + implicitDirs.keys).sorted()
     }
 
-    fun search(query: String, limit: Int = 1000): List<Entry> {
+    /** [boxed]: also what is in encrypted folders that are open. */
+    fun search(query: String, limit: Int = 1000, boxed: Boolean = true): List<Entry> {
         val q = query.trim().lowercase(Locale.ROOT)
         if (q.isEmpty()) return emptyList()
         val out = ArrayList<Entry>()
         synchronized(lock) {
-            for (e in byPath.values) { if (e.lowerName.contains(q)) { out.add(e); if (out.size >= limit) break } }
-            for (e in implicitDirs.values) { if (out.size < limit && e.lowerName.contains(q)) out.add(e) }
+            for (e in byPath.values) { if (e.lowerName.contains(q) && (boxed || boxes.over(e.path) == null)) { out.add(e); if (out.size >= limit) break } }
+            for (e in implicitDirs.values) { if (out.size < limit && e.lowerName.contains(q) && (boxed || boxes.over(e.path) == null)) out.add(e) }
         }
         return out
     }

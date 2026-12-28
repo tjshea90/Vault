@@ -39,8 +39,11 @@ object Thumbs {
     private val pool = Executors.newFixedThreadPool(2) { r -> Thread(r, "thumbs").apply { priority = Thread.MIN_PRIORITY + 1 } }
     private val seq = AtomicInteger()
 
-    /** Keeps something of [v] only while [v] is open: a picture finished after the lock is not kept ([wipe] ran before). */
-    private fun keep(v: Vault, put: () -> Unit) = synchronized(none) { if (VaultApp.app.vault === v) put() }
+    /**
+     * Keeps something of [e] only while its vault [v], and the encrypted folder it is in, are open: a picture finished
+     * after the lock is not kept ([wipe] or [forget] ran before).
+     */
+    private fun keep(v: Vault, e: Entry, put: () -> Unit) = synchronized(none) { if (VaultApp.app.vault === v && e.box?.isOpen != false) put() }
 
     fun canHave(e: Entry): Boolean = !e.isDir && e.blob != null && Files.kind(e) in setOf(Kind.IMAGE, Kind.VIDEO, Kind.AUDIO)
 
@@ -60,7 +63,7 @@ object Thumbs {
             if (iv.tag != ticket || VaultApp.app.vault !== v) return@execute
             val bmp = get(v, e)
             VaultApp.app.main.post {
-                if (iv.tag == ticket && bmp != null) show(iv, bmp)
+                if (iv.tag == ticket && bmp != null && e.box?.isOpen != false) show(iv, bmp)
             }
         }
     }
@@ -78,14 +81,14 @@ object Thumbs {
         mem.get(blob)?.let { return it }
         packed.get(blob)?.let { jpg ->
             BitmapFactory.decodeByteArray(jpg, 0, jpg.size, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 })?.let {
-                keep(v) { mem.put(blob, it) }
+                keep(v, e) { mem.put(blob, it) }
                 return it
             }
         }
         val made = runCatching { make(v, e) }.getOrNull()
-        if (made == null) { keep(v) { none.add(blob) }; return null }
+        if (made == null) { keep(v, e) { none.add(blob) }; return null }
         val jpg = pack(made)
-        keep(v) { mem.put(blob, made); packed.put(blob, jpg) }
+        keep(v, e) { mem.put(blob, made); packed.put(blob, jpg) }
         return made
     }
 
@@ -176,6 +179,13 @@ object Thumbs {
         mem.evictAll()
         if (short) packed.evictAll()
         synchronized(none) { none.clear() }
+    }
+
+    /** Forgets the pictures of these stored files: their encrypted folder was locked. */
+    fun forget(blobs: Set<String>) = synchronized(none) {
+        for (k in mem.snapshot().keys) if (k in blobs) mem.remove(k)
+        for (k in packed.snapshot().keys) if (k in blobs) packed.remove(k)
+        none.removeAll(blobs)
     }
 
     /** Forgets every picture: when the vault locks ([VaultApp.vault] is null by then, so none is added after), or when Tj asks. */

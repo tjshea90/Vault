@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.OpenableColumns
+import com.tjshea.vault.core.Box
 import com.tjshea.vault.core.KeyFile
 import com.tjshea.vault.core.CancelledException
 import com.tjshea.vault.core.Entry
@@ -29,6 +30,10 @@ class Job(val title: String) {
     /** Names that could not be moved or copied, with why. */
     val failed = ArrayList<String>()
     var stoppedForSpace = false
+    /** More to say at the end (never a file's name). */
+    val notes = ArrayList<String>()
+    /** The encrypted folders it works in: it stops when one of them is locked, and then names no file any more. */
+    val touched: MutableSet<Box> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     fun add(n: Int) { doneBytes += n }
 }
 
@@ -113,6 +118,8 @@ class Transfers(
                     // Still being written by another app (a download, a copy): taking it now would cut it off.
                     if (recentlyWritten(f)) { job.failed.add("${s.name}: it is still being written; add it again in a minute"); return true }
                     if (moveInPath(f, destDir, s.name, job)) return true
+                    // Into an encrypted folder nothing is renamed: copied and checked, then the original goes by its path.
+                    if (v.boxes.over(destDir) != null) { copyInPath(f, destDir, s.name, true, job); return true }
                 }
             }
             val input = cr.openInputStream(s.uri) ?: throw IOException("cannot be read")
@@ -266,6 +273,14 @@ class Transfers(
         return true
     }
 
+    /** Copies the file [f] in and checks it; then, for a [move], deletes it. */
+    private fun copyInPath(f: File, destDir: String, name: String, move: Boolean, job: Job) {
+        val size = f.length()
+        FileInputStream(f).use { v.importStream(destDir, name, it, size, f.lastModified(), { n -> job.add(n) }, { job.cancelled }) }
+        if (move && !f.delete()) synchronized(job.kept) { job.kept.add(name) }
+        if (move) synchronized(movedPaths) { movedPaths.add(f.path) }
+    }
+
     /**
      * Files and whole folders picked in Vault's own picker (plain paths). Folders are rebuilt inside [destDir] with
      * everything in them. When moving, each file is renamed into the vault (instant) or, from another disk, copied,
@@ -311,12 +326,7 @@ class Transfers(
                     continue
                 }
                 val moved = move && moveInPath(p.f, dir, p.f.name, job)
-                if (!moved) {
-                    val size = p.f.length()
-                    FileInputStream(p.f).use { v.importStream(dir, p.f.name, it, size, p.f.lastModified(), { n -> job.add(n) }, { job.cancelled }) }
-                    if (move && !p.f.delete()) synchronized(job.kept) { job.kept.add(p.f.name) }
-                    if (move) synchronized(movedPaths) { movedPaths.add(p.f.path) }
-                }
+                if (!moved) copyInPath(p.f, dir, p.f.name, move, job)
             } catch (e: CancelledException) {
                 job.cancelled = true
                 break
@@ -358,13 +368,17 @@ class Transfers(
     }
 
     private fun exportDir(d: Entry, parentUri: Uri, move: Boolean, job: Job) {
+        // A locked encrypted folder looks empty: it is left where it is, never made out there and never deleted here.
+        if (d.isBox && d.box?.isOpen != true) { job.failed.add("${d.name}: this encrypted folder is locked, so it stayed in the vault. Open it first."); job.doneItems++; return }
         val dirUri = runCatching { DocumentsContract.createDocument(cr, parentUri, Document.MIME_TYPE_DIR, d.name) }.getOrNull()
         if (dirUri == null) { job.failed.add("${d.name}: the folder could not be made there"); return }
         for (c in v.children(d.path)) {
             if (job.cancelled) return
             if (c.isDir) exportDir(c, dirUri, move, job) else exportFile(c, dirUri, move, job)
         }
-        if (move && !job.cancelled && v.descendants(d.path).none { !it.isDir }) v.delete(listOf(d.path))
+        if (!move || job.cancelled || v.descendants(d.path).any { !it.isDir }) return
+        // An encrypted folder goes only when a fresh look at the disk finds nothing of it; one that holds such a folder stays with it.
+        if (d.isBox) d.box?.let { v.boxes.removeIfEmpty(it) } else if (v.boxes.under(d.path).isEmpty()) v.delete(listOf(d.path))
     }
 
     /**

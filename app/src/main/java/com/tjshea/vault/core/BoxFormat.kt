@@ -366,6 +366,8 @@ class BoxReader(
     private val nonce = ByteArray(Gcm.NONCE)
     private val last = BoxFile.segmentOf(maxOf(0, size - 1))
 
+    override val usable: Boolean get() = mayRead()
+
     @Synchronized override fun read(pos: Long, buf: ByteArray, off: Int, len: Int): Int {
         if (!mayRead()) throw BoxLockedException()
         if (pos >= size) return -1

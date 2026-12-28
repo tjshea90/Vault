@@ -32,6 +32,8 @@ class Box internal constructor(internal var record: BoxRecord, path: String) {
     internal val doubles = ArrayList<Entry>()
     /** Normal records of folders that the box has a record of too. */
     internal val oldDirs = ArrayList<Entry>()
+    /** False when nothing under its path is stored the normal way, so that this need not be looked up again and again. */
+    internal var mixed = false
     /** Files that could not be read when it was opened. */
     @Volatile var unreadable = 0
         internal set
@@ -100,7 +102,8 @@ class Boxes internal constructor(private val v: Vault) {
     fun stored(box: Box): Pair<Int, Long> = synchronized(v.lock) { box.blobs.size to box.blobs.values.sumOf { it.length } }
 
     /** With the lock held: normal stored files and folders under an open box. */
-    private fun normalIn(box: Box): List<Entry> = v.byPath.values.filter { it.box == null && it.blob != null && it.path != box.path && isInside(it.path, box.path) }
+    private fun normalIn(box: Box): List<Entry> = if (!box.mixed) emptyList() else
+        v.byPath.values.filter { it.box == null && it.blob != null && it.path != box.path && isInside(it.path, box.path) }.also { box.mixed = it.isNotEmpty() }
 
     /** A copy of the subkeys of [box] for one piece of work; the caller wipes it. */
     internal fun take(box: Box): BoxKeys = synchronized(v.lock) { box.keys?.copy() } ?: throw BoxLockedException()
@@ -127,6 +130,7 @@ class Boxes internal constructor(private val v: Vault) {
         val b = e.box
         if (b != null) { if (b.isOpen && isInside(e.path, b.path)) v.byPath[e.path] = e; return }
         val over = if (e.blob == null || all.isEmpty()) null else over(e.path)
+        if (over?.isOpen == true) over.mixed = true
         if (over == null || over.isOpen) v.byPath[e.path] = e else if (over.hidden.none { it.blob == e.blob }) over.hidden.add(e)
     }
 
@@ -396,6 +400,7 @@ class Boxes internal constructor(private val v: Vault) {
                     v.byPath[path]?.let { if (it.blob != null) box.oldDirs.add(it) }
                     all[box.id] = box
                     box.keys = BoxKeys.of(k)
+                    box.mixed = true
                     v.byPath[path] = rootEntry(box, System.currentTimeMillis())
                     v.rebuildLocked()
                 }
@@ -492,6 +497,7 @@ class Boxes internal constructor(private val v: Vault) {
             if (p != want && n.isDir && v.byPath[want]?.isDir == true) continue // a folder's record twice: one is enough
             v.byPath[p] = n.at(p)
         }
+        if (box.hidden.isNotEmpty()) box.mixed = true
         for (e in box.hidden) {
             val there = v.byPath[e.path]
             when {
@@ -526,9 +532,13 @@ class Boxes internal constructor(private val v: Vault) {
     /** The vault locks: every box, for good (this Vault object opens none again). */
     fun closeAll() = synchronized(v.lock) {
         closed = true
-        for (b in all.values) shut(b)
-        v.rebuildLocked()
+        val open = all.values.filter { it.isOpen }
+        for (b in open) shut(b)
+        if (open.isNotEmpty()) v.rebuildLocked()
     }
+
+    /** The names of the stored files of [box], for forgetting what is kept in memory under them. */
+    fun storedNames(box: Box): Set<String> = synchronized(v.lock) { box.blobs.keys.toSet() }
 
     /** Changes the password; false when [old] is wrong. The files are not touched: only the lock around the box's key is new. */
     fun changePassword(box: Box, old: CharArray, new: CharArray, again: CharArray, stop: () -> Boolean = { false }): Boolean {
@@ -911,6 +921,31 @@ class Boxes internal constructor(private val v: Vault) {
     }
 
     companion object {
+        /** How fast this device opens the content of encrypted folders, in MB a second, measured in memory on 8 MB. */
+        fun speed(): Double {
+            val stream = BoxFile.newStream()
+            val key = Rand.bytes(32)
+            val sealed = java.io.ByteArrayOutputStream(BoxFile.SEG * 4)
+            val n = 3 * BoxFile.SEG
+            BoxFile.Writer(sealed, key, stream).run { write(ByteArray(n), 0, n); finish() }
+            val b = ByteArray(BoxFile.HEAD) + sealed.toByteArray()
+            val mem = object : RandomFile {
+                override val length get() = b.size.toLong()
+                override fun read(pos: Long, buf: ByteArray, off: Int, len: Int): Int { System.arraycopy(b, pos.toInt(), buf, off, len); return len }
+                override fun write(pos: Long, buf: ByteArray, off: Int, len: Int) = throw IOException()
+                override fun sync() {}
+                override fun truncate(size: Long) = throw IOException()
+                override fun close() {}
+            }
+            val r = BoxReader(mem, key, stream, n.toLong()) { true }
+            val out = ByteArray(BoxFile.SEG)
+            val rounds = 43
+            val t0 = System.nanoTime()
+            for (i in 0 until rounds) for (seg in 0L..2L) r.read(BoxFile.segmentStart(seg), out, 0, 1)
+            val s = (System.nanoTime() - t0) / 1e9
+            return if (s <= 0) 0.0 else rounds * n / 1048576.0 / s
+        }
+
         /** What a box is called whose record no longer says where it was. */
         const val RECOVERED_BOX = "Recovered encrypted folder"
         internal const val CACHE_MARK = "box"
