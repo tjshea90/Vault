@@ -60,6 +60,17 @@ the GitHub Release. Separate from the novig / Vigilant projects; nothing here to
 - Default apps (1.2.0, `DefaultApps.kt`): one choice per kind of file, kept as component + label. Endings Android 10 does
   not know as videos are in its own list. Only kinds that are looked at (videos, music, pictures, PDF, books) are left out
   of the recent apps: Android closes such a task by itself, which would lose typed text in an editor.
+- Encrypted folders (1.3.0, Tj 2026-12-28: "selected folders only to have their own password and strong encryption, but no
+  compression ... The rest ... should behave normally as they already do with no changes"; design, format, limits and reviews:
+  `research/ENCRYPTED_FOLDERS_2026-12-28.md`). In the code such a folder is a "box" (`core/Boxes.kt`, `BoxFormat.kt`, `Scrypt.kt`;
+  screens `EncryptedFolders.kt`). Password -> scrypt (N 2^15, r 8, p 3, 32 MB) -> opens the box's random key in its record
+  (`TJVCKEY4`, 3 copies, never changed in place, never deleted while it is the last one; a retired one stays for ever). Files: format v4
+  (`TJVCRYP4`: 12 KB header, then Google Tink's AES-GCM-HKDF streaming format, 64 KB parts). Rules to keep: a source goes only after its copy is
+  synced under its real name and read back; a box's files are in the index only while it is open and always under its path
+  (`Boxes.place`, `moveTo`); whoever works with keys has a copy of its own (`Boxes.take`); what is meant for a box goes there or
+  nowhere (`into`); other apps never see a box, open or not (`VaultProvider.plainPath`); no name of a box's file in an intent, the saved state,
+  a log line, an exception or a report shown after its lock (`Job.touched`); a box is never deleted without `withBoxes`; turning
+  encryption off is never gone on with unasked. Never raise or change the scrypt numbers without keeping the old ones readable (they stand in the record).
 - Import/export copy, read back, check CRC32 and length, then remove the original, except a move on the same
   storage with direct access, which renames (above). Never delete a volume root (docId ending in ":"); never take
   the vault's own folder (or any folder holding a `.vk`) into the vault. A long job is cancelled when the vault

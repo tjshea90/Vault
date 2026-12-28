@@ -11,7 +11,7 @@ In the code an encrypted folder is called a **box** (`core/Box*.kt`); on the scr
 - [x] Core (`core/`), JVM tests, PC recovery tool. Results: section "Test results"
 - [x] App: screens, provider, search, previews, background work (written and type-checked)
 - [ ] Device tests, end-to-end tests (Android 10 and a new one), speed
-- [ ] Fresh review of the finished change; findings checked and fixed
+- [x] Fresh review of the finished change (two agents); findings checked and fixed (section "Review of the finished change")
 - [ ] README, CLAUDE.md, CHECKPOINT, HANDOFF; release 1.3.0; check it installs over 1.2.0
 
 Local checks in a cloud session: Maven Central may answer 429; a Gradle init script in `~/.gradle/init.d` that points
@@ -159,6 +159,27 @@ Verdict: the encryption is sound and the content format is Tink's; "do not build
 7. MEDIUM: more code takes "not v3" for "old" (`writeName` would have destroyed both names). 8. MEDIUM: the inbox could fill a box with light files. 9. LOW: temporaries, copies, cut-off files, a lost `.vk` with only boxes left, room for a segment
 in Conscrypt, `maxmem` in Python, damaged films in the computer tool. 10. LOW: four more leak rows. 11. LOW: things to tell Tj. Cut on its advice: "created"/"written" fields, the "encrypting" state, scrypt above 2^17.
 Tried by the reviewer and found good: no faster test of a password than scrypt plus one GCM; nonces; key commitment does not matter here; 40,000 modelled runs with cuts, partial listings, clock jumps and two Vault objects.
+
+## Review of the finished change (2026-12-28, two fresh agents, Opus at max effort)
+One on lost or damaged files, one on leaks, screens and regressions. **No way found in which the app as it runs loses or damages a file** (about 17,000 runs
+with a second operation started in the middle of another, 1.2.0's own code let loose on a vault with boxes, a 4.3 GB file, 198 cut-off vaults through the PC tool), and
+nothing different outside boxes (1,150 random runs of 45 steps against 1.2.0's core gave the same answers). Each point below was checked in the code first; tests: `BoxReviewTest`.
+1. While a folder that HOLDS a box was renamed or moved, the box had its new place at once and its files' entries only at the end: until then other apps could find
+   names, a lock left them in the search, and what was added went in the light way. Now record first, then box and entries in one step (`moveTo`); a job that was meant for a box
+   goes there or nowhere (`into`).
+2. Encrypt pressed while a rename of that folder still ran: an empty box, and Tj told "encrypted". The folder is looked at again when the password is ready.
+3. A normal picture opened from a search handed paths of box files to Android (viewer's neighbours). Now a number, as for box files.
+4. Words: deleting an unfinished box said "everything is removed" (what was not encrypted yet stays); "goes on by itself" for turning off (it asks); details said "Encrypted" for a file that is not yet; an old
+   copy with the old password also opens files added after a change of the password. All said right now.
+5. A move into a box that is refused half-way (all looked at first now); a stopped move said "0 files"; a report after "Move out" took an emptied box for a locked one (`gone`).
+6. Password window: "Done" pressed twice ran the step twice; two taps opened two windows; after a wrong password new letters were added to the old ones; the message was hidden by the keyboard in landscape; Cancel at the last
+   moment was not honoured; screen readers read the label instead of the typed text.
+7. Lock of one box: all previews go now (also those made before its files were encrypted). An address given out for a file before it was encrypted does not come alive again.
+8. Core, rare: two Vault objects could each remove one copy (can't overlap today); equal generations when a password change met a rename; one file that did not fit stopped all smaller ones; a damaged copy hid the good
+   one; an old copy that could not be deleted kept "turn off" from ending until the vault was opened again; a box claiming a normal folder's number; a cut-off copy of a retired box stayed for ever.
+9. PC tool: one unreadable sector at the start of any file ended it (a regression, 1.2.0's went on); the last whole part of a file cut off at a 64 KB border was lost. Android 10 with an SD card: an original that can't be deleted
+   by its path is now deleted through the picker's address, as for normal folders.
+Not changed: an app that has a normal file open while its folder gets encrypted can read that one on until Vault locks.
 
 ## Test results
 Core, on a computer (JVM), 2026-12-28. Run them: `cd tools/localcheck && gradle test` (or `./gradlew testDebugUnitTest` in CI).

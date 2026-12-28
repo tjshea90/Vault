@@ -22,8 +22,9 @@ byte for byte and in behaviour as in 1.2.0. Before the release: prove that, meas
 
 **State (keep this true):** done: design and its review; storage code (`core/BoxFormat.kt`, `Boxes.kt`, `Scrypt.kt`, changes in `Vault.kt`) with 68 JVM
 tests; PC recovery tool; screens (`EncryptedFolders.kt`, changes in `MainActivity`, `VaultProvider`, `Transfers`, `Thumbs`, `ViewerActivity`,
-`VaultApp`); device tests (`EncryptedFoldersTest`), end-to-end part `boxes`. In progress: running those two in CI. Next: a fresh review of the finished
-change (data loss, leaks), fix what holds up, docs (README, CLAUDE.md "Decided", CHECKPOINT), merge to `main`, release 1.3.0, check it installs over 1.2.0.
+`VaultApp`); device tests (`EncryptedFoldersTest`), end-to-end part `boxes`; two fresh reviews of the finished change, their points fixed (`BoxReviewTest`); README,
+CLAUDE.md. In progress: device and end-to-end tests in CI (runs "Build, test, release" and "Clean close, end to end" of the work branch). Next: fix what they show, write the
+speeds into the research file, CHECKPOINT, merge to `main`, release 1.3.0, check it installs over 1.2.0.
 
 ## Last job: "clean when closed" and default apps, released as v1.2.0 (2026-12-28)
 Work branch `claude/vault-clean-close-default-apps`, merged into `main`. Traces, decisions, reviews and all test results:
