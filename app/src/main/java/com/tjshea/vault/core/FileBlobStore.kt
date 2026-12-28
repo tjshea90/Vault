@@ -44,7 +44,7 @@ class FileBlobStore(val dir: File) : BlobStore {
         java.io.RandomAccessFile(f, "r").use { r ->
             val head = ByteArray(8); val tail = ByteArray(8)
             r.length() >= 8 && run { r.seek(0); r.readFully(head); r.seek(r.length() - 8); r.readFully(tail); true } &&
-                (head.contentEquals("TJVBLOB1".toByteArray()) || tail.contentEquals("TJVFOOT3".toByteArray()))
+                (BlobStore.isStored(head, tail))
         }
     }.getOrDefault(true)
 

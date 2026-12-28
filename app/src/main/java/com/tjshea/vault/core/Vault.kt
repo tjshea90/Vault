@@ -23,11 +23,21 @@ class Entry(
     val blobLength: Long,
     val blobModified: Long,
     val iv: ByteArray?,
-    /** The stored format: 3 (light, footer at the end, 1.1.0+), 2 (whole content AES, 1.0.4), 1 (first 64 KB, 1.0.3). */
+    /**
+     * The stored format: 3 (light, footer at the end, 1.1.0+), 2 (whole content AES, 1.0.4), 1 (first 64 KB, 1.0.3), or
+     * 4 (1.3.0: in an encrypted folder, BoxFile; [iv] is then its stream header). Code that knows only some of them must
+     * say so, never take "not 3" for "old".
+     */
     val fmt: Int = 3,
+    /** The encrypted folder it is in (its own files and sub-folders only), or that it is ([isBox]). */
+    val box: Box? = null,
 ) {
     /** Where the content starts in the stored file: right at the start for v3, after the header for v1 and v2. */
-    val offset: Long get() = if (fmt == 3) 0L else BlobHeader.SIZE.toLong()
+    val offset: Long get() = if (fmt == 3) 0L else if (fmt == 1 || fmt == 2) BlobHeader.SIZE.toLong() else throw IllegalStateException("format $fmt")
+    /** True for an encrypted folder itself. */
+    val isBox: Boolean get() = box != null && blob == null
+    /** The same stored file under another path. */
+    fun at(path: String) = Entry(blob, isDir, path, size, modified, blobLength, blobModified, iv, fmt, box)
     val name: String get() = path.substringAfterLast('/')
     val parent: String get() = parentOf(path)
     val lowerName: String by lazy { name.lowercase(Locale.ROOT) }
@@ -37,21 +47,9 @@ fun parentOf(path: String): String = if ('/' in path) path.substringBeforeLast('
 fun childPath(dir: String, name: String): String = if (dir.isEmpty()) name else "$dir/$name"
 fun isInside(path: String, dir: String): Boolean = dir.isEmpty() || path == dir || path.startsWith("$dir/")
 
-/** Reads a file's real content at any position, unscrambling on the fly. */
-class ContentReader(private val file: RandomFile, private val scrambler: ContentScrambler, val size: Long, private val offset: Long) : AutoCloseable {
-    fun read(pos: Long, buf: ByteArray, off: Int, len: Int): Int {
-        if (pos >= size) return -1
-        val want = minOf(len.toLong(), size - pos).toInt()
-        var done = 0
-        while (done < want) {
-            val n = file.read(offset + pos + done, buf, off + done, want - done)
-            if (n <= 0) break
-            done += n
-        }
-        if (done <= 0) return -1
-        scrambler.apply(pos, buf, off, done)
-        return done
-    }
+/** Reads a file's real content at any position. */
+abstract class ContentReader(val size: Long) : AutoCloseable {
+    abstract fun read(pos: Long, buf: ByteArray, off: Int, len: Int): Int
 
     fun inputStream(): InputStream = object : InputStream() {
         private var pos = 0L
@@ -77,6 +75,23 @@ class ContentReader(private val file: RandomFile, private val scrambler: Content
         override fun reset() { pos = mark }
         override fun close() = this@ContentReader.close()
     }
+}
+
+/** Formats 1 to 3: unscrambles on the fly. */
+class LightReader(private val file: RandomFile, private val scrambler: ContentScrambler, size: Long, private val offset: Long) : ContentReader(size) {
+    override fun read(pos: Long, buf: ByteArray, off: Int, len: Int): Int {
+        if (pos >= size) return -1
+        val want = minOf(len.toLong(), size - pos).toInt()
+        var done = 0
+        while (done < want) {
+            val n = file.read(offset + pos + done, buf, off + done, want - done)
+            if (n <= 0) break
+            done += n
+        }
+        if (done <= 0) return -1
+        scrambler.apply(pos, buf, off, done)
+        return done
+    }
 
     override fun close() = file.close()
 }
@@ -86,10 +101,10 @@ class ContentReader(private val file: RandomFile, private val scrambler: Content
  * Plain Kotlin, no Android, so the whole of it, recovery included, is tested on the JVM.
  * Copying runs outside the index lock, so the screen never waits behind a long import.
  */
-class Vault private constructor(val store: BlobStore, val keys: VaultKeys, private val salt: ByteArray) {
+class Vault private constructor(val store: BlobStore, val keys: VaultKeys, internal val salt: ByteArray) {
 
     companion object {
-        private const val BUF = 128 * 1024
+        internal const val BUF = 128 * 1024
         private val OP_LOCK = Any()
         /** Ids of moves under way in this app (whatever Vault object runs them): left alone by [finishPendingMoves]. */
         private val inFlight = HashSet<String>()
@@ -105,7 +120,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
             val s = (System.nanoTime() - t0) / 1e9
             return if (s <= 0) 0.0 else total / 1048576.0 / s
         }
-        private const val SPACE_MARGIN = 16L * 1024 * 1024
+        internal const val SPACE_MARGIN = 16L * 1024 * 1024
         /** A move note with no moving file and no stored file is kept this long (a listing can miss a file). */
         private const val NOTE_AGE_MS = 30L * 24 * 3600 * 1000
         /** Unfinished files older than this are left from a copy that was cut off, and are removed. */
@@ -186,25 +201,36 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
             return null
         }
 
-        /** The header (v1, v2, folders) or footer (v3) of each stored file: (true for a footer, its bytes). */
-        private fun stamps(store: BlobStore): Sequence<Pair<Boolean, ByteArray>> = sequence {
+        /** What the start or the end of a stored file says without any key: which kind it is, and its bytes. */
+        private enum class Mark { FOOTER, HEADER, BOX_FILE, BOX_RECORD }
+        private class Stamp(val mark: Mark, val bytes: ByteArray)
+
+        /** The header (v1, v2, folders), the footer (v3), or a box's first block of each stored file. */
+        private fun stamps(store: BlobStore): Sequence<Stamp> = sequence {
             for (b in runCatching { store.list() }.getOrDefault(emptyList())) {
                 if (b.length < BlobHeader.SIZE) continue
                 val tail = ByteArray(BlobFooter.SIZE)
                 val head = ByteArray(BlobHeader.SIZE)
                 val got = runCatching {
                     store.openRead(b.name).use { f ->
-                        if (readFully(f, b.length - BlobFooter.SIZE, tail) && BlobFooter.looksLike(tail)) true
-                        else if (readFully(f, 0, head) && BlobHeader.looksLike(head)) false
-                        else null
+                        if (readFully(f, b.length - BlobFooter.SIZE, tail) && BlobFooter.looksLike(tail)) Stamp(Mark.FOOTER, tail)
+                        else if (!readFully(f, 0, head)) null
+                        else if (BlobHeader.looksLike(head)) Stamp(Mark.HEADER, head)
+                        else if (BoxFile.looksLike(head) || BoxRecord.looksLike(head)) {
+                            val block = ByteArray(BoxFile.BLOCK)
+                            if (readFully(f, 0, block)) Stamp(if (BoxFile.looksLike(head)) Mark.BOX_FILE else Mark.BOX_RECORD, block) else null
+                        } else null
                     }
                 }.getOrNull() ?: continue
-                yield(got to if (got) tail else head)
+                yield(got)
             }
         }
 
-        private fun saltOf(s: Pair<Boolean, ByteArray>): ByteArray? =
-            if (s.first) BlobFooter.peek(s.second)?.salt else BlobHeader.peek(s.second)?.salt
+        private fun saltOf(s: Stamp): ByteArray? = when (s.mark) {
+            Mark.FOOTER -> BlobFooter.peek(s.bytes)?.salt
+            Mark.HEADER -> BlobHeader.peek(s.bytes)?.salt
+            else -> s.bytes.copyOfRange(12, 28)
+        }
 
         /** The salt of the first vault file in [store], or null when it holds none. */
         private fun findSalt(store: BlobStore): ByteArray? = stamps(store).firstNotNullOfOrNull { saltOf(it) }
@@ -214,8 +240,12 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
             var tried = 0
             for (st in stamps(store)) {
                 if (saltOf(st)?.contentEquals(salt) != true) continue
-                val ok = if (st.first) runCatching { BlobFooter.parse(st.second, keys.enc) }.isSuccess
-                else runCatching { BlobHeader.parse(st.second, keys.enc) }.isSuccess
+                val ok = when (st.mark) {
+                    Mark.FOOTER -> runCatching { BlobFooter.parse(st.bytes, keys.enc) }.isSuccess
+                    Mark.HEADER -> runCatching { BlobHeader.parse(st.bytes, keys.enc) }.isSuccess
+                    Mark.BOX_FILE -> BoxFile.route(st.bytes, 0, BoxFile.routeKey(keys.enc), salt) != null
+                    Mark.BOX_RECORD -> runCatching { BoxRecord.parse(st.bytes, keys.enc, salt) }.isSuccess
+                }
                 if (ok) return true
                 if (++tried >= 20) break
             }
@@ -252,21 +282,24 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
     }
 
     /** Guards the index (short holds only). */
-    private val lock = Any()
+    internal val lock = Any()
     /**
      * Taken by every change to stored files that others may also change: never while holding [lock]. Shared by
      * every Vault object, so a vault opened again while a move of the last one still runs cannot touch it.
      */
-    private val opLock = OP_LOCK
+    internal val opLock = OP_LOCK
     /** Files 1.0.3 stored twice by an upgrade cut off at its last step (see [upgradeOne]). */
     private val leftovers = ArrayList<Entry>()
     /** Files the upgrade could not re-store this time (no space, or a read error). */
     private val skipped = HashSet<String>()
-    private var byPath = HashMap<String, Entry>()
+    internal var byPath = HashMap<String, Entry>()
     private var kids: Map<String, List<Entry>> = emptyMap()
     private var implicitDirs: Map<String, Entry> = emptyMap()
     private var lowerTaken: Set<String> = emptySet()
     private val reserved = HashSet<String>()
+
+    /** The encrypted folders (1.3.0). Everything else in this class is about files stored the normal way. */
+    val boxes = Boxes(this)
 
     /** Stored files this vault could not read (another vault's, or damaged). */
     @Volatile var unreadable = 0
@@ -287,7 +320,9 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
     fun load(cache: ByteArray?) {
         runCatching { store.prepare() }
         val cached = HashMap<String, Entry>()
-        if (cache != null) runCatching { parseCache(String(Gcm.openPacked(keys.enc, cache), Charsets.UTF_8), cached) }
+        val cachedBoxed = HashMap<String, Pair<BlobInfo, String>>()
+        if (cache != null) runCatching { parseCache(String(Gcm.openPacked(keys.enc, cache), Charsets.UTF_8), cached, cachedBoxed) }
+        val boxScan = boxes.Scan(cachedBoxed)
         // Moves cut off by a crash or a power cut are finished first, so their files are listed below.
         runCatching { finishPendingMoves() }
         val fresh = HashMap<String, Entry>()
@@ -301,6 +336,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
             val c = cached[b.name]
             val e = if (c != null && c.blobLength == b.length && c.blobModified == b.lastModified) c else {
                 if (b.length < BlobHeader.SIZE) { bad++; continue }
+                if (boxScan.known(b)) continue
                 var tailRead = false
                 var headRead = false
                 runCatching {
@@ -324,6 +360,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
                             .also { repairs.add(it) }
                     } else { bad++; continue }
                 } else {
+                    if (headRead && boxScan.take(b, header)) continue
                     val h = if (headRead) runCatching { BlobHeader.parse(header, keys.enc) }.getOrNull() else null
                     if (h != null) {
                         Entry(b.name, h.isDir, h.path, if (h.isDir) 0 else b.length - BlobHeader.SIZE, h.modified, b.length, b.lastModified, h.iv, if (h.full) 2 else 1)
@@ -361,7 +398,8 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
             // A copy written and checked, but cut off before its last step (the rename): kept, never thrown away,
             // unless the same file is already there (an upgrade or copy whose old copy is still listed).
             // Could not be read now (an I/O error): left for a later open, never taken for an unfinished copy.
-            val kept = try { completeTemp(t) } catch (e: Exception) { continue }
+            // One of an encrypted folder waits until that is open.
+            val kept = try { if (boxScan.temp(t)) continue; completeTemp(t) } catch (e: Exception) { continue }
             val same = kept != null && fresh[kept.path]?.let { it.size == kept.size && it.modified == kept.modified && it.fmt == 3 } == true
             if (kept == null || same) { runCatching { store.delete(t.name) }; continue }
             if (!store.rename(t.name, kept.blob!!)) continue
@@ -376,6 +414,8 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         }
         // A finished file whose footer still says "being scrambled" (only by a write cut off at its last byte).
         for (name in redo) runCatching { synchronized(opLock) { store.openReadWrite(name).use { f -> settle(f) } } }
+        // The encrypted folders, locked: what is under them is not in the index until they are opened.
+        boxScan.settle(fresh, dupes)
         synchronized(lock) {
             byPath = fresh
             unreadable = bad
@@ -387,6 +427,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
             val now2 = synchronized(lock) { byPath.values.firstOrNull { it.blob == r.blob } } ?: continue
             runCatching { synchronized(opLock) { put(repoint(now2, now2.path)) } }
         }
+        boxes.mend()
     }
 
     /** The entry a finished v3 copy left under its temporary name [t] would have, or null when it is not one. */
@@ -401,9 +442,10 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         return Entry(blob, false, ft.path, ft.length, ft.modified, t.length, -1, ft.iv, 3)
     }
 
-    private fun parseCache(text: String, into: HashMap<String, Entry>) {
+    private fun parseCache(text: String, into: HashMap<String, Entry>, boxed: HashMap<String, Pair<BlobInfo, String>>) {
         for (line in text.lineSequence()) {
             val p = line.split('\t')
+            if (p[0] == Boxes.CACHE_MARK && p.size == 5) { boxed[p[1]] = BlobInfo(p[1], p[2].toLong(), p[3].toLong()) to p[4]; continue }
             if (p.size < 7) continue
             val iv = if (p[5].isEmpty()) null else hexToBytes(p[5])
             val isDir = p[3] == "1"
@@ -419,11 +461,16 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         }
     }
 
-    /** The index, sealed with the vault key, for the app's private cache. */
+    /**
+     * The index, sealed with the vault key, for the app's private cache. Of an encrypted folder's files it only says that they
+     * are such: their names are for whoever knows its password, never for whoever has the vault's key.
+     */
     fun cacheBytes(): ByteArray {
         val sb = StringBuilder()
         synchronized(lock) {
+            boxes.cacheLines(sb)
             for (e in byPath.values) {
+                if (e.box != null) continue
                 val blob = e.blob ?: continue
                 sb.append(blob).append('\t').append(e.blobLength).append('\t').append(e.blobModified).append('\t')
                     .append(if (e.isDir) '1' else '0').append('\t').append(e.modified).append('\t')
@@ -434,7 +481,12 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         return Gcm.sealPacked(keys.enc, sb.toString().toByteArray(Charsets.UTF_8))
     }
 
-    private fun rebuildLocked() {
+    private var rebuiltAt = 0L
+
+    /** With [lock] held: like [rebuildLocked], but not more than twice a second (for work on many files; it rebuilds once more at its end). */
+    internal fun rebuildSoon() { if (System.nanoTime() - rebuiltAt > 500_000_000L) rebuildLocked() }
+
+    internal fun rebuildLocked() {
         val k = HashMap<String, ArrayList<Entry>>()
         val implicit = HashMap<String, Entry>()
         for (e in byPath.values) {
@@ -456,10 +508,11 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         for (p in byPath.keys) taken.add(p.lowercase(Locale.ROOT))
         for (p in implicit.keys) taken.add(p.lowercase(Locale.ROOT))
         lowerTaken = taken
+        rebuiltAt = System.nanoTime()
         version++
     }
 
-    private fun changed() {
+    internal fun changed() {
         onChange?.invoke()
     }
 
@@ -494,13 +547,14 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         return out
     }
 
-    fun count(): Int = synchronized(lock) { byPath.size }
+    /** Files and folders, those of encrypted folders left out (other apps are told this number). */
+    fun count(): Int = synchronized(lock) { byPath.values.count { it.box == null } }
 
     fun totalBytes(): Long = synchronized(lock) { byPath.values.sumOf { it.size } }
 
     // ---------------------------------------------------------------- names
 
-    private fun numbered(path: String, n: Int): String {
+    internal fun numbered(path: String, n: Int): String {
         val dir = parentOf(path)
         val name = path.substringAfterLast('/')
         val dot = name.lastIndexOf('.')
@@ -509,7 +563,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
     }
 
     /** A free path for [name] in [dir], reserved until [release]. */
-    private fun reservePath(dir: String, name: String, except: String? = null): String = synchronized(lock) {
+    internal fun reservePath(dir: String, name: String, except: String? = null): String = synchronized(lock) {
         val base = childPath(dir, sanitizeName(name))
         var p = base
         var n = 2
@@ -524,9 +578,9 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         p
     }
 
-    private fun release(path: String) = synchronized(lock) { reserved.remove(path.lowercase(Locale.ROOT)) }
+    internal fun release(path: String) = synchronized(lock) { reserved.remove(path.lowercase(Locale.ROOT)) }
 
-    private fun newBlobName(): String = Rand.hex(10)
+    internal fun newBlobName(): String = Rand.hex(10)
 
     private fun put(e: Entry) = synchronized(lock) { byPath[e.path] = e; rebuildLocked() }
 
@@ -545,9 +599,15 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         if (free >= 0 && expectedSize >= 0 && free < expectedSize + BlobFooter.SIZE + SPACE_MARGIN) {
             throw NoSpaceException("Not enough free space for $name")
         }
+        val box = boxes.over(dir)
+        if (box != null) boxes.checkReady(box)
         val path = reservePath(dir, name)
         try {
-            val e = writeBlob(path, input, expectedSize, modified, progress, cancelled)
+            val e = if (box == null) writeBlob(path, input, expectedSize, modified, progress, cancelled)
+            else {
+                val k = boxes.take(box)
+                try { boxes.write(box, k, path, false, input, expectedSize, modified, BoxWork({}, progress, cancelled)) } finally { k.wipe() }
+            }
             put(e)
             changed()
             return e
@@ -566,6 +626,8 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
     ): Entry {
         val old = entry(path) ?: throw IOException("It is gone")
         if (old.isDir) throw IOException("That is a folder")
+        // Only other apps save this way, and they never see an encrypted folder.
+        if (boxes.over(path) != null) throw IOException("A file in an encrypted folder can't be replaced by another app")
         val free = store.freeSpace()
         if (free >= 0 && expectedSize >= 0 && free < expectedSize + BlobFooter.SIZE + SPACE_MARGIN) {
             throw NoSpaceException("Not enough free space for ${old.name}")
@@ -585,7 +647,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         return result
     }
 
-    private fun writeBlob(
+    internal fun writeBlob(
         path: String, input: InputStream, expectedSize: Long, modified: Long,
         progress: (Int) -> Unit, cancelled: () -> Boolean,
     ): Entry {
@@ -667,12 +729,15 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
      * Gives a written and checked file its real name. Until then it has a [BlobStore.TEMP_PREFIX] name,
      * which the index never shows, so a copy cut off by a crash or a power loss never looks like a file.
      */
-    private fun finish(tmp: String, blob: String, what: String) {
+    internal fun finish(tmp: String, blob: String, what: String) {
         if (!store.rename(tmp, blob)) throw IOException("Could not finish storing $what; the original was kept")
     }
 
-    private fun scramblerFor(iv: ByteArray, size: Long, fmt: Int): ContentScrambler =
-        if (fmt == 3) LightScrambler.of(keys.enc, iv, size) else Scrambler(keys.enc, iv, size, fmt == 2)
+    private fun scramblerFor(iv: ByteArray, size: Long, fmt: Int): ContentScrambler = when (fmt) {
+        3 -> LightScrambler.of(keys.enc, iv, size)
+        1, 2 -> Scrambler(keys.enc, iv, size, fmt == 2)
+        else -> throw IllegalStateException("format $fmt")
+    }
 
     /** CRC32 of the real content of a stored file, read back from the disk. Throws if it is short. */
     private fun checkContent(blob: String, iv: ByteArray, size: Long, fmt: Int): Long {
@@ -680,7 +745,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         store.openRead(blob).use { f ->
             val stored = if (fmt == 3) size + BlobFooter.SIZE else size + BlobHeader.SIZE
             if (f.length < stored) throw IOException("The stored copy has the wrong size")
-            ContentReader(f, scramblerFor(iv, size, fmt), size, if (fmt == 3) 0L else BlobHeader.SIZE.toLong()).let { r ->
+            LightReader(f, scramblerFor(iv, size, fmt), size, if (fmt == 3) 0L else BlobHeader.SIZE.toLong()).let { r ->
                 val buf = ByteArray(BUF)
                 var pos = 0L
                 while (pos < size) {
@@ -695,11 +760,12 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
     }
 
     fun reader(e: Entry): ContentReader {
+        if (e.fmt == 4) return boxes.reader(e)
         val blob = e.blob ?: throw IOException("Not a file")
         val iv = e.iv ?: throw IOException("Not a file")
         val f = store.openRead(blob)
         return try {
-            ContentReader(f, scramblerFor(iv, e.size, e.fmt), e.size, e.offset)
+            LightReader(f, scramblerFor(iv, e.size, e.fmt), e.size, e.offset)
         } catch (t: Throwable) {
             runCatching { f.close() }
             throw t
@@ -725,6 +791,8 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
      */
     fun adopt(dir: String, name: String, modified: Long, length: Long, moveBack: ((String) -> Boolean)? = null, moveIn: (String) -> Boolean): Entry? {
         if (length < 0) return null
+        // Into an encrypted folder nothing is renamed: the caller copies the file, and every byte of it is encrypted.
+        if (boxes.over(dir) != null) return null
         val free = store.freeSpace()
         if (free >= 0 && free < BlobFooter.HEAD + BlobFooter.TAIL + BlobFooter.SIZE + SPACE_MARGIN) return null
         val path = reservePath(dir, name)
@@ -1051,7 +1119,8 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
             if (cancelled()) return r
             val parent = made[parentOf(d.rel)] ?: continue
             val want = childPath(parent, Vault.sanitizeName(d.name))
-            made[d.rel] = if (isDir(want)) want else runCatching { mkdir(parent, d.name).path }.getOrElse { r.failed.add("${d.name}: ${it.message}"); continue }
+            // An encrypted folder of that name is not filled: the folder comes in beside it, under a number.
+            made[d.rel] = if (isDir(want) && boxes.at(want) == null) want else runCatching { mkdir(parent, d.name).path }.getOrElse { r.failed.add("${d.name}: ${it.message}"); continue }
             r.folders++
         }
         for (f in take.filter { !it.isDir }) {
@@ -1097,14 +1166,16 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
     }
 
     /** The CRC32 of a file's real content (for checking an export). */
-    fun contentCrc(e: Entry): Long = checkContent(e.blob ?: throw IOException("Not a file"), e.iv!!, e.size, e.fmt)
+    internal fun contentCrc(e: Entry): Long = checkContent(e.blob ?: throw IOException("Not a file"), e.iv!!, e.size, e.fmt)
 
     // ---------------------------------------------------------------- folders, rename, move, copy, delete
 
     fun mkdir(dir: String, name: String): Entry {
+        val box = boxes.over(dir)
+        if (box != null) boxes.checkReady(box)
         val path = reservePath(dir, name)
         try {
-            val e = writeDirRecord(path)
+            val e = if (box == null) writeDirRecord(path) else boxDirRecord(box, path)
             changed()
             return e
         } finally {
@@ -1112,7 +1183,15 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         }
     }
 
-    private fun writeDirRecord(path: String): Entry {
+    private fun writeDirRecord(path: String): Entry = storeDirRecord(path).also { put(it) }
+
+    private fun boxDirRecord(box: Box, path: String): Entry {
+        val k = boxes.take(box)
+        try { return boxes.write(box, k, path, true, null, 0, System.currentTimeMillis(), BoxWork()).also { put(it) } } finally { k.wipe() }
+    }
+
+    /** Stores a normal folder's record; the index is the caller's. */
+    internal fun storeDirRecord(path: String): Entry {
         val blob = newBlobName()
         val tmp = BlobStore.TEMP_PREFIX + blob
         val now = System.currentTimeMillis()
@@ -1126,9 +1205,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
             runCatching { store.delete(tmp) }
             throw t
         }
-        val e = Entry(blob, true, path, 0, now, BlobHeader.SIZE.toLong(), -1, null, 2)
-        put(e)
-        return e
+        return Entry(blob, true, path, 0, now, BlobHeader.SIZE.toLong(), -1, null, 2)
     }
 
     /**
@@ -1143,6 +1220,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
     }
 
     private fun writeName(blob: String, isDir: Boolean, iv: ByteArray?, path: String, modified: Long, fmt: Int) {
+        if (fmt !in 1..3) throw IllegalStateException("format $fmt")
         store.openReadWrite(blob).use { f ->
             if (fmt == 3) {
                 val at = f.length - BlobFooter.SIZE
@@ -1181,53 +1259,101 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         }
     }
 
-    private fun moveTree(e0: Entry, target: String) = synchronized(opLock) {
+    private fun moveTree(e0: Entry, target: String): Unit = synchronized(opLock) {
         val e = entry(e0.path) ?: throw IOException("It is gone")
+        val inBox = boxes.over(e.path)?.takeIf { it.path != e.path }
+        if (inBox != null) { moveInBox(inBox, e, target); return }
+        val below = boxes.under(e.path)
+        boxes.checkMovable(below)
         val all = if (e.isDir) descendants(e.path) + e else listOf(e)
         val moved = ArrayList<Pair<String, Entry>>()
         try {
+            // An encrypted folder moves by its record alone; the files in it know their place only from it.
+            for (b in below) {
+                val np = target + b.path.substring(e.path.length)
+                val inside = if (b.isOpen) all.filter { it.box === b && !it.isBox } else emptyList()
+                val was = b.path
+                moved.add(was to boxes.relocate(b, np))
+                for (x in inside) moved.add(x.path to x.at(np + x.path.substring(was.length)))
+            }
             for (x in all) {
+                if (x.box != null) continue
                 val np = target + x.path.substring(e.path.length)
                 if (x.blob != null) moved.add(x.path to repoint(x, np))
                 else moved.add(x.path to x) // implicit folder: follows its files
             }
         } finally {
-            // Whatever was rewritten before an error is where its header now says.
-            synchronized(lock) {
-                for ((old, ne) in moved) {
-                    byPath.remove(old)
-                    if (ne.blob != null) byPath[ne.path] = ne
-                }
-                rebuildLocked()
-            }
+            reindex(moved)
         }
     }
 
-    /** Moves each path into [destDir]; returns how many moved. Skips a folder moved into itself. */
-    fun move(paths: List<String>, destDir: String): Int {
-        if (!isDir(destDir)) throw IOException("That folder is gone")
-        var n = 0
-        for (p in paths) {
-            val e = entry(p) ?: continue
-            if (e.parent == destDir) continue
-            if (e.isDir && isInside(destDir, e.path)) continue
-            val target = reservePath(destDir, e.name)
-            try { moveTree(e, target); n++ } finally { release(target) }
+    /** Whatever was rewritten, also before an error, is where its header now says. */
+    private fun reindex(moved: List<Pair<String, Entry>>) = synchronized(lock) {
+        for ((old, _) in moved) byPath.remove(old)
+        for ((_, ne) in moved) if (ne.blob != null || ne.isBox) byPath[ne.path] = ne
+        rebuildLocked()
+    }
+
+    /** A move or rename inside one encrypted folder: only the sealed names are written. */
+    private fun moveInBox(box: Box, e: Entry, target: String) {
+        boxes.checkReady(box)
+        val k = boxes.take(box)
+        val moved = ArrayList<Pair<String, Entry>>()
+        try {
+            for (x in if (e.isDir) descendants(e.path) + e else listOf(e)) {
+                moved.add(x.path to if (x.blob == null) x else boxes.setPath(box, k, x, target + x.path.substring(e.path.length)))
+            }
+        } finally {
+            k.wipe()
+            reindex(moved)
         }
-        if (n > 0) changed()
+    }
+
+    /** True when moving or copying [paths] to [destDir] takes files over the border of an encrypted folder: they are stored anew then. */
+    fun crossesBox(paths: List<String>, destDir: String): Boolean {
+        val to = boxes.over(destDir)
+        return paths.any { p -> boxes.at(p) == null && boxes.over(p) !== to }
+    }
+
+    /**
+     * Moves each path into [destDir]; returns how many moved. Skips a folder moved into itself. Over the border of an
+     * encrypted folder each file is stored anew and checked before the old one goes; [work] follows and stops that.
+     */
+    fun move(paths: List<String>, destDir: String, work: BoxWork = BoxWork()): Int {
+        if (!isDir(destDir)) throw IOException("That folder is gone")
+        val to = boxes.over(destDir)
+        if (to != null) boxes.checkReady(to)
+        var n = 0
+        try {
+            for (p in paths) {
+                val e = entry(p) ?: continue
+                if (e.parent == destDir) continue
+                if (e.isDir && isInside(destDir, e.path)) continue
+                val from = if (e.isBox) null else boxes.over(e.path)
+                if (to != null) boxes.under(e.path).firstOrNull()?.let { throw IOException("An encrypted folder can't go inside another one (\"${it.name}\")") }
+                val target = reservePath(destDir, e.name)
+                try { if (from === to) moveTree(e, target) else carry(e, target, to, true, work); n++ } finally { release(target) }
+            }
+        } finally {
+            if (n > 0 || to != null || paths.any { boxes.over(it) != null }) changed()
+        }
         return n
     }
 
-    /** Copies each path into [destDir] (the stored bytes are copied as they are, then checked). */
+    /** Copies each path into [destDir]: stored bytes as they are, then checked; from or into an encrypted folder each file is stored anew. */
     fun copy(paths: List<String>, destDir: String, progress: (Int) -> Unit = {}, cancelled: () -> Boolean = { false }): Int {
         if (!isDir(destDir)) throw IOException("That folder is gone")
+        val to = boxes.over(destDir)
+        if (to != null) boxes.checkReady(to)
+        for (p in paths) boxes.under(p).firstOrNull()?.let { throw IOException("The encrypted folder \"${it.name}\" can't be copied as a whole. Open it and copy what is in it.") }
         var n = 0
         for (p in paths) {
             val e = entry(p) ?: continue
             if (e.isDir && isInside(destDir, e.path)) continue
             val target = reservePath(destDir, e.name)
             try {
-                if (!e.isDir) copyFile(e, target, progress, cancelled) else {
+                if (to != null || boxes.over(e.path) != null) carry(e, target, to, false, BoxWork({}, progress, cancelled))
+                else if (!e.isDir) copyFile(e, target, progress, cancelled) else {
                     writeDirRecord(target)
                     for (x in descendants(e.path).sortedBy { it.path.length }) {
                         val np = target + x.path.substring(e.path.length)
@@ -1243,8 +1369,59 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         return n
     }
 
+    /** An error when there is no room for another stored file of [size] bytes. */
+    internal fun needRoom(size: Long, name: String) {
+        val free = store.freeSpace()
+        if (free >= 0 && free < size + BlobFooter.SIZE + SPACE_MARGIN) throw NoSpaceException("Not enough free space for $name")
+    }
+
+    /**
+     * Stores [e] (a file, or a folder with all that is in it) anew at [target], in the encrypted folder [to] or, when that is
+     * null, the normal way. With [remove], each old file goes once its new one is checked and on the disk; a folder's
+     * record goes last. Cut off, every file is there at least once: here, there, or both.
+     */
+    private fun carry(e: Entry, target: String, to: Box?, remove: Boolean, w: BoxWork) {
+        val k = to?.let { boxes.take(it) }
+        try {
+            val all = if (e.isDir) listOf(e) + descendants(e.path).sortedBy { it.path.length } else listOf(e)
+            for (d in all) if (d.isDir) {
+                val np = target + d.path.substring(e.path.length)
+                put(if (k == null) storeDirRecord(np) else boxes.write(to, k, np, true, null, 0, d.modified, w))
+            }
+            for (f in all) if (!f.isDir) {
+                if (w.cancelled()) throw CancelledException()
+                w.onFile(f.name)
+                val np = target + f.path.substring(e.path.length)
+                val ne = reader(f).use { r ->
+                    if (k != null) boxes.write(to, k, np, false, r.inputStream(), f.size, f.modified, w)
+                    else {
+                        needRoom(f.size, f.name)
+                        writeBlob(np, r.inputStream(), f.size, f.modified, w.progress, w.cancelled).also { n -> store.openReadWrite(n.blob!!).use { it.sync() } }
+                    }
+                }
+                put(ne)
+                if (remove) removeStored(f)
+            }
+            if (remove) for (d in all.filter { it.isDir }.sortedByDescending { it.path.length }) if (d.blob != null) removeStored(d)
+        } finally {
+            k?.wipe()
+        }
+    }
+
+    /** Deletes the stored file of [e] and takes it out of the index, if it is still the same one. */
+    private fun removeStored(e: Entry): Boolean = synchronized(opLock) {
+        val blob = e.blob ?: return false
+        val ok = store.delete(blob)
+        if (ok) synchronized(lock) {
+            e.box?.let { boxes.forget(it, blob) }
+            byPath.values.firstOrNull { it.blob == blob }?.let { byPath.remove(it.path); rebuildLocked() }
+        }
+        ok
+    }
+
     /** Copies a stored file as it is stored (no unscrambling), under a new name, then checks the copy. */
     private fun copyFile(e: Entry, newPath: String, progress: (Int) -> Unit, cancelled: () -> Boolean) {
+        if (e.fmt !in 1..3) throw IllegalStateException("format ${e.fmt}")
         val src = e.blob ?: return
         val free = store.freeSpace()
         if (free >= 0 && free < e.blobLength + SPACE_MARGIN) throw NoSpaceException("Not enough free space to copy ${e.name}")
@@ -1300,15 +1477,23 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         }
     }
 
-    /** Deletes each path (folders with everything inside). Returns how many stored files were removed. */
-    fun delete(paths: List<String>): Int {
+    /**
+     * Deletes each path (folders with everything inside). Returns how many stored files were removed. An encrypted folder
+     * at or below one of them, open or locked, goes only when [withBoxes] says so; else nothing at all is deleted.
+     */
+    fun delete(paths: List<String>, withBoxes: Boolean = false): Int {
+        if (!withBoxes) paths.flatMap { boxes.under(it) }.distinct().takeIf { it.isNotEmpty() }?.let { throw HoldsBoxException(it.joinToString { b -> "\"${b.name}\"" }) }
         var n = 0
         for (p in paths) synchronized(opLock) {
             val e = entry(p) ?: return@synchronized
+            val below = boxes.under(e.path)
+            if (below.isNotEmpty() && !withBoxes) throw HoldsBoxException(below.joinToString { b -> "\"${b.name}\"" })
+            for (b in below) n += boxes.delete(b)
+            if (e.isBox) return@synchronized
             val all = if (e.isDir) descendants(e.path) + e else listOf(e)
             for (x in all) {
                 val blob = x.blob ?: continue
-                if (store.delete(blob)) n++
+                if (store.delete(blob)) { n++; x.box?.let { boxes.forget(it, blob) } }
                 synchronized(lock) { byPath.remove(x.path) }
             }
             synchronized(lock) { rebuildLocked() }
@@ -1322,7 +1507,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
         val blob = e.blob ?: return false
         val ok = synchronized(opLock) {
             val cur = synchronized(lock) { byPath.values.firstOrNull { it.blob == blob } }
-            store.delete(blob).also { if (it && cur != null) put0Remove(cur.path) }
+            store.delete(blob).also { if (it) { e.box?.let { b -> boxes.forget(b, blob) }; if (cur != null) put0Remove(cur.path) } }
         }
         if (ok) changed()
         return ok
@@ -1336,7 +1521,10 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
     enum class Upkeep { DID_ONE, NOTHING_LEFT, STOPPED }
 
     /** Files stored by 1.0.3 or 1.0.4 (formats v1 and v2), still waiting for [upgradeOne] to re-store them in v3. */
-    fun olderFormat(): List<Entry> = synchronized(lock) { byPath.values.filter { !it.isDir && it.blob != null && it.fmt != 3 } }
+    fun olderFormat(): List<Entry> = synchronized(lock) { byPath.values.filter { isOld(it) } }
+
+    /** Formats 1 and 2, and only they: a file of an encrypted folder (4) must never be stored anew the light way. */
+    private fun isOld(e: Entry) = !e.isDir && e.blob != null && (e.fmt == 1 || e.fmt == 2)
 
     /** Of [olderFormat], those the last tries could not do (no free space for a second copy, or a read error). */
     fun upgradeSkipped(): Int = synchronized(lock) { skipped.size }
@@ -1350,7 +1538,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, priva
     fun upgradeOne(stop: () -> Boolean = { false }): Upkeep {
         val left = synchronized(lock) { if (leftovers.isEmpty()) null else leftovers.removeAt(0) }
         if (left != null) { settleLeftover(left); return Upkeep.DID_ONE }
-        val e = synchronized(lock) { byPath.values.firstOrNull { !it.isDir && it.blob != null && it.fmt != 3 && it.blob !in skipped } }
+        val e = synchronized(lock) { byPath.values.firstOrNull { isOld(it) && it.blob !in skipped } }
             ?: return Upkeep.NOTHING_LEFT
         val oldBlob = e.blob!!
         val free = store.freeSpace()

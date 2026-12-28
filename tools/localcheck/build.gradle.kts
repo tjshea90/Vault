@@ -5,5 +5,13 @@ sourceSets {
     main { kotlin.srcDir(app.resolve("main/java/com/tjshea/vault/core")) }
     test { kotlin.srcDir(app.resolve("test/java")) }
 }
-dependencies { testImplementation("junit:junit:4.13.2") }
-tasks.test { systemProperty("vault.fixtureDir", layout.buildDirectory.dir("fixture").get().asFile.path) }
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("com.google.crypto.tink:tink:1.18.0")
+    testImplementation("org.bouncycastle:bcprov-jdk18on:1.82")
+}
+tasks.test {
+    maxParallelForks = 4
+    maxHeapSize = "1g"
+    systemProperty("vault.fixtureDir", layout.buildDirectory.dir("fixture").get().asFile.path)
+}

@@ -102,6 +102,9 @@ interface BlobStore {
         /** A second note with the length the file really had, when it changed between listing and moving. */
         const val FIX_PREFIX = ".k-"
         private val STORED = Regex("[0-9a-f]{20}")
+        /** True for the first and last 8 bytes of a stored file, of any format, or of an encrypted folder's record. */
+        fun isStored(head: ByteArray, tail: ByteArray): Boolean =
+            head.contentEquals("TJVBLOB1".toByteArray()) || tail.contentEquals("TJVFOOT3".toByteArray()) || BoxFile.looksLike(head) || BoxRecord.looksLike(head)
         /** True for the name of a stored file (20 hex digits); anything else in the folder itself is Tj's. */
         fun isStoredName(name: String) = STORED.matches(name)
         /** True for a working file of the vault: [prefix] then a stored file's id (never a file of Tj's like ".j-notes"). */
