@@ -359,6 +359,18 @@ def traces(where):
     return r
 
 
+def leave(most=8):
+    """The Home button; answers how long it took until Vault was locked (-1: not at all)."""
+    t = time.time(); sh("input keyevent 3")
+    while time.time() - t < most:
+        if roots() == 0:
+            if time.time() - t > 2.5: say(f"      locked {time.time() - t:.1f} s after the Home button")
+            return time.time() - t
+        time.sleep(0.2)
+    say(f"      not locked {most} s after the Home button; in front {top()}"); logs(r"tjshea.*vault|am_(stop|pause|on_stop)", 30)
+    return -1
+
+
 def cards():
     """The apps of the tasks Android remembers, newest first."""
     return [m for m in re.findall(r"\* Recent #\d+: .*? A=(?:\d+:)?([\w.]+)", sh("dumpsys activity recents")) if "launcher" not in m]
@@ -370,10 +382,14 @@ def recents_swipe(label):
     sh("input keyevent 187"); time.sleep(2.5)
     shot("recents")
     w, h = size()
-    for _ in range(6):
+    tries = 0
+    for _ in range(8):
         ns = ui()
         c = [n for n in ns if n.desc.startswith(label) and (n.b[2] - n.b[0]) > w * 0.3] or [n for n in ns if n.desc.startswith(label) or n.text == label]
         if c and not w * 0.3 < c[0].x < w * 0.7:  # at the edge (behind VLC's): brought to the middle first
+            tries += 1
+            if tries > 2:  # Android 16 keeps a playing video's card in the middle: from the home screen its card is not there
+                sh("input keyevent 3"); time.sleep(1.5); sh("input keyevent 187"); time.sleep(2.5); shot("recents-from-home"); continue
             d = int(w * 0.62) * (1 if c[0].x < w // 2 else -1)
             sh(f"input swipe {(w - d) // 2} {h // 2} {(w + d) // 2} {h // 2} 200"); time.sleep(1.5); continue
         if c: x, y = c[0].x, c[0].y
@@ -600,8 +616,7 @@ def updated():
     unchanged("the update changed no stored byte")
     pin(expect=False); check(opened(), "the vault opens with the same PIN after the update"); time.sleep(1)
     shot("after-update-dialogless")
-    sh("input keyevent 3"); time.sleep(1.5)
-    check(roots() == 0, "leaving locks it")
+    check(leave() >= 0, "leaving locks it")
 
 
 def vlc():
@@ -712,7 +727,7 @@ def killed():
         start(); wait("Enter your PIN", 15); time.sleep(1.5)
         check(not sh(f"ls -A {OUT}").strip(), "the next start removed the half-written copy")
         unchanged("the vault still has the file, unchanged")
-        sh("input keyevent 3"); time.sleep(1)
+        leave()
 
     say("--- the restart of the device")
     sh("input keyevent 3"); time.sleep(1)
@@ -728,7 +743,7 @@ def killed():
     unlock()
     go(f"{MARK} photos")
     time.sleep(3); shot("photos")
-    sh("input keyevent 3"); time.sleep(1.5)
+    check(leave() >= 0, "leaving locks it, also right after the restart")
 
     say("--- a move out that is finished")
     unlock()
