@@ -18,6 +18,13 @@ file manager, and keeps what is inside out of sight of guests, the gallery and o
   When Vault locks, an app it opened a file in can read no more of it.
 - Files saved by 1.0.3 and 1.0.4 still open. They are re-stored in the light format in the background, one at a
   time (new copy written and checked first, then the old one removed), so they open as fast as new ones.
+- **Nothing is left behind (1.2.0).** Previews are kept in memory only and are gone when Vault locks. Closing Vault or
+  swiping it out of the recent apps locks it and cleans up at once, also while another app is playing something from it.
+  Other apps never get a real name or folder: they see an address without a name and a plain title such as
+  "Video 3f9a.mp4". The clean-up only ever touches Vault's own cache folder, never the vault. A half-written copy of a
+  move out that was cut off is removed at the next start, only while the vault still has the file.
+- What Vault can't clean: what other apps keep themselves (VLC has "Incognito mode" in its menu and "Playback history"
+  in its settings), text you copied, and files you moved out.
 - Limits: someone with root on the tablet could try PINs without the wait; a guest can still delete the folder,
   so give it a dull name.
 
@@ -54,10 +61,14 @@ file manager, and keeps what is inside out of sight of guests, the gallery and o
 - **Use it like a folder:** list or grid, sort, search, breadcrumbs, long-press to select, then copy, move,
   rename, delete, details, open with, or move out of the vault.
 - **Watch and read in place:** tap a movie or document; it opens at once, seekable.
+- **Default apps (1.2.0):** ⋮ > **Settings** > **Default apps**: choose per kind of file (videos, music, pictures, PDF, text,
+  documents, books, archives, other) what a tap opens it with: Vault's own viewer, "Ask me each time" or an app, for
+  example VLC for all videos. **Open with** still asks each time.
 - **From other apps:** while Vault is unlocked, the system file picker and Files app show a **Vault** place. Other apps can open
   files there and save whole new versions; a save that fails or writes nothing keeps the old copy.
 - **Lock:** a PIN. Vault locks when the screen turns off, and when you leave it (right away by default; up to
-  15 minutes in Settings). It does not lock while a movie or document it opened is still playing.
+  15 minutes in Settings). Closing it or swiping it away always locks at once. If you only go to another app, it does
+  not lock while a movie or document it opened is still in use; after closing or locking, that app can read no more.
 
 ## Building
 GitHub Actions builds every push: unit tests (including scramble, wipe, restore with the code only), the computer
