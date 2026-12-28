@@ -8,7 +8,7 @@ In the code an encrypted folder is called a **box** (`core/Box*.kt`); on the scr
 - [x] Read the whole code; list every place where a name or content passes (section "Leaks")
 - [x] Design and file format, written down here
 - [x] Fresh cryptography review of the design; findings checked and settled (section "Design review"); this text is the design after it
-- [ ] Core (`core/`), JVM tests, PC recovery tool
+- [x] Core (`core/`), JVM tests, PC recovery tool. Results: section "Test results"
 - [ ] App: screens, provider, search, previews, background work
 - [ ] Device tests, end-to-end tests (Android 10 and a new one), speed
 - [ ] Fresh review of the finished change; findings checked and fixed
@@ -159,3 +159,19 @@ Verdict: the encryption is sound and the content format is Tink's; "do not build
 7. MEDIUM: more code takes "not v3" for "old" (`writeName` would have destroyed both names). 8. MEDIUM: the inbox could fill a box with light files. 9. LOW: temporaries, copies, cut-off files, a lost `.vk` with only boxes left, room for a segment
 in Conscrypt, `maxmem` in Python, damaged films in the computer tool. 10. LOW: four more leak rows. 11. LOW: things to tell Tj. Cut on its advice: "created"/"written" fields, the "encrypting" state, scrypt above 2^17.
 Tried by the reviewer and found good: no faster test of a password than scrypt plus one GCM; nonces; key commitment does not matter here; 40,000 modelled runs with cuts, partial listings, clock jumps and two Vault objects.
+
+## Test results
+Core, on a computer (JVM), 2026-12-28. Run them: `cd tools/localcheck && gradle test` (or `./gradlew testDebugUnitTest` in CI).
+- `BoxFormatTest` (19): scrypt = RFC 7914 and Bouncy Castle (also at Vault's own setting); HKDF = Bouncy Castle; Google Tink 1.18.0 reads what Vault
+  writes and Vault reads what Tink writes, at 17 sizes around every border; any flipped bit, swapped, cut or foreign segment is an error, never wrong
+  bytes; a rename cut off at any byte leaves the old or the new name.
+- `BoxCutTest` and its three sisters (19 operations): cut off at every step on the disk (killed, four kinds of power cut), one failing step, full disk, cut
+  once more while going on. Nothing lost, nothing wrong, and work that is gone on with ends as if nothing had happened. That these tests notice a missing
+  sync was checked by taking three syncs out (each was found).
+- `BoxFuzzTest`: random mixes of 25 operations with cuts and errors: 1,600 runs without a loss (120 in every normal run: `-Dvault.fuzz=N -Dvault.fuzzFrom=N`);
+  one thread writing while another locks and opens the folder and a third reads.
+- `BoxTest` (28): the everyday way, what is refused, locking in mid-work, no name or content in the raw storage nor for someone with the vault's key, normal
+  files byte for byte and date for date untouched, lost and damaged records, blocks and names.
+- PC tool: fixture with three encrypted folders, right with and without the key file; without passwords it restores the rest, names what it did not open, exit 2.
+Found by them and fixed: a delete that failed half-way still listed deleted files; a record or folder counted before its name was surely on the disk; an
+encrypted file whose first block is destroyed was not recognised; a file or folder finished while its folder was being locked could have been listed.

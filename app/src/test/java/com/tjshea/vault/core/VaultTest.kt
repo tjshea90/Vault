@@ -503,6 +503,35 @@ class VaultTest {
         File(dir, "Dropped/loose.txt").apply { parentFile.mkdirs(); writeText("not hidden yet") }
         expect("Not yet hidden/Dropped/loose.txt", "not hidden yet".toByteArray())
         File(target, "code.txt").writeText(RecoveryCode.format(code))
+        // Encrypted folders (1.3.0) with the real password step: two open with the passwords in passwords.txt. What they hold is
+        // also listed in expected-locked, so that a run without passwords can be checked to restore everything else and none of it.
+        Kdf.quickForTests = false
+        fun expectBoxed(p: String, b: ByteArray) = expect(p, b)
+        val one = v.boxes.create("Docs", "Money", "Größe 42 und mehr".toCharArray(), "Größe 42 und mehr".toCharArray())
+        val two = v.boxes.create("", "Private", "another password".toCharArray(), "another password".toCharArray())
+        val first = BoxFile.SEG - BoxFile.HEAD - BoxFile.TAG
+        for ((p, n) in listOf("Docs/Money/Tax/2025.pdf" to 200_001, "Docs/Money/none.txt" to 0, "Docs/Money/edge.bin" to first, "Docs/Money/edge2.bin" to first + BoxFile.SEG - BoxFile.TAG, "Private/one.jpg" to 1, "Private/new name.bin" to 70_000)) {
+            v.add(parentOf(p), p.substringAfterLast('/').replace("new name", "old name"), data(n, n + 3))
+            expectBoxed(p, data(n, n + 3))
+        }
+        v.mkdir("Private", "Empty too"); File(expected, "Private/Empty too").mkdirs()
+        v.rename("Private/old name.bin", "new name.bin")
+        fun file(p: String) = File(File(dir, BlobStore.DATA_DIR), v.entry(p)!!.blob!!)
+        // Header blocks destroyed: one of three each time, never the one with the newest name.
+        java.io.RandomAccessFile(file("Private/new name.bin"), "rw").use { it.seek(8192); it.write(ByteArray(4096)) }
+        java.io.RandomAccessFile(file("Private/one.jpg"), "rw").use { it.seek(4096); it.write(ByteArray(4096)) }
+        // Finished, but cut off before it got its name.
+        file("Docs/Money/edge.bin").let { it.renameTo(File(it.parentFile, BlobStore.TEMP_PREFIX + it.name)) }
+        // Encrypting that was cut off: one file still stored the normal way, one stored both ways.
+        v.mkdir("", "Half"); v.add("Half", "both.bin", data(3000, 31)); v.add("Half", "plain.bin", data(4000, 32))
+        val both = file("Half/both.bin"); val bothBytes = both.readBytes()
+        val half = v.boxes.convert("Half", "another password".toCharArray(), "another password".toCharArray())
+        v.boxes.encryptRest(half, BoxWork(progress = { v.boxes.close(half) })) // stops at its first file
+        assertTrue(v.boxes.open(half, "another password".toCharArray()))
+        v.boxes.encryptRest(half); both.writeBytes(bothBytes)
+        expectBoxed("Half/both.bin", data(3000, 31)); expectBoxed("Half/plain.bin", data(4000, 32))
+        File(target, "passwords.txt").writeText("not this one\nGröße 42 und mehr\nanother password\n")
+        assertEquals(3, v.boxes.list().size); assertTrue(one.isOpen && two.isOpen)
     }
 
     @Test fun scrambleSpeed_isMeasured() {

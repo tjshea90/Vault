@@ -42,14 +42,22 @@ jobs:
         run: |
           pip install --quiet cryptography
           F=app/build/fixture
-          python3 tools/recover_vault.py "$F/vault" "$(cat $F/code.txt)" "$RUNNER_TEMP/restored"
+          python3 tools/recover_vault.py "$F/vault" "$(cat $F/code.txt)" "$RUNNER_TEMP/restored" --passwords "$F/passwords.txt"
           diff -r "$F/expected" "$RUNNER_TEMP/restored"
-          echo "Restored byte for byte with the code only"
+          echo "Restored byte for byte with the code, and the encrypted folders with their passwords"
           # The same with the key file damaged (cut to nothing, as an interrupted copy leaves it): the files carry the rest.
           cp -r "$F/vault" "$RUNNER_TEMP/damaged" && : > "$RUNNER_TEMP/damaged/.vk"
-          python3 tools/recover_vault.py "$RUNNER_TEMP/damaged" "$(cat $F/code.txt)" "$RUNNER_TEMP/restored2"
+          python3 tools/recover_vault.py "$RUNNER_TEMP/damaged" "$(cat $F/code.txt)" "$RUNNER_TEMP/restored2" --passwords "$F/passwords.txt"
           diff -r "$F/expected" "$RUNNER_TEMP/restored2"
           echo "Restored byte for byte with a damaged key file too"
+          # Without the passwords: everything else, a clear word about what was not opened, and exit code 2.
+          R=0; python3 tools/recover_vault.py "$F/vault" "$(cat $F/code.txt)" "$RUNNER_TEMP/restored3" </dev/null >"$RUNNER_TEMP/said.txt" 2>/dev/null || R=$?
+          cat "$RUNNER_TEMP/said.txt"
+          [ "$R" = 2 ] && [ "$(grep -c 'the encrypted folder ".*stored files' "$RUNNER_TEMP/said.txt")" = 3 ]
+          [ ! -e "$RUNNER_TEMP/restored3/Private" ] && [ ! -e "$RUNNER_TEMP/restored3/Docs/Money" ]
+          mkdir "$RUNNER_TEMP/rest" && cp -r "$F/expected/." "$RUNNER_TEMP/rest" && rm -r "$RUNNER_TEMP/rest/Private" "$RUNNER_TEMP/rest/Docs/Money" "$RUNNER_TEMP/rest/Half/plain.bin"
+          diff -r "$RUNNER_TEMP/rest" "$RUNNER_TEMP/restored3"
+          echo "Without the passwords: all the rest, and it says so"
       - name: Check the APK
         run: |
           APK=app/build/outputs/apk/release/app-release.apk
