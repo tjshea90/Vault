@@ -194,5 +194,11 @@ Core, on a computer (JVM), 2026-12-28. Run them: `cd tools/localcheck && gradle 
 - `BoxTest` (28): the everyday way, what is refused, locking in mid-work, no name or content in the raw storage nor for someone with the vault's key, normal
   files byte for byte and date for date untouched, lost and damaged records, blocks and names.
 - PC tool: fixture with three encrypted folders, right with and without the key file; without passwords it restores the rest, names what it did not open, exit 2.
+- `BoxReviewTest` (15): every point of the reviews of the finished change that a test can prove. With the fixes taken out again, each test noticed.
+- After the fixes: all 142 JVM tests, 1,600 more random runs (seeds from 9000), the reviewer's 4,302 runs of two things at once (nothing beside the folder it was meant for).
+On an emulator with Android 10 (x86, 2 GB, 96 MB for an app), real `EncryptedFoldersTest` (11), `SafStoreTest` (storage framework, 6) and all older device tests pass, 2026-12-29.
+Speed there (a fast computer; the tablet is slower, its own numbers stand in Vault under Settings > About): password step 0.22 s; opening a folder with 310 files 0.27 s;
+in and checked 120 to 144 MB/s (normal 293 to 298); out 351 to 383 MB/s (normal 867 to 900); a jump in a big file 0.13 ms. Memory of the password step: 32 MB for its duration.
+The plain Android 10 emulator gives an app 16 MB, less than Android 10 allows on a tablet (48 to 96): the password step fails there with "Not enough memory"; CI sets 96 (`tools/emulator_heap.sh`).
 Found by them and fixed: a delete that failed half-way still listed deleted files; a record or folder counted before its name was surely on the disk; an
 encrypted file whose first block is destroyed was not recognised; a file or folder finished while its folder was being locked could have been listed.

@@ -2,6 +2,7 @@ package com.tjshea.vault
 
 import android.app.AlertDialog
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
@@ -189,6 +190,7 @@ class EncryptedFolders(private val a: MainActivity) {
             EditText(a).apply {
                 hint = h
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                typeface = Typeface.DEFAULT // Android sets password lines in a typewriter font
                 isSingleLine = true
                 transformationMethod = PasswordTransformationMethod.getInstance()
                 // Not for the keyboard to learn, not for a form-filling app, not in any state Android keeps.
