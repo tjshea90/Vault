@@ -179,6 +179,11 @@ nothing different outside boxes (1,150 random runs of 45 steps against 1.2.0's c
    one; an old copy that could not be deleted kept "turn off" from ending until the vault was opened again; a box claiming a normal folder's number; a cut-off copy of a retired box stayed for ever.
 9. PC tool: one unreadable sector at the start of any file ended it (a regression, 1.2.0's went on); the last whole part of a file cut off at a 64 KB border was lost. Android 10 with an SD card: an original that can't be deleted
    by its path is now deleted through the picker's address, as for normal folders.
+Third look, at the fixes alone (fresh agent, 2026-12-29; 14,632 runs of moves with locks, adds and errors in between, 2,100 runs of going on after failed steps): the core holds. Four points, all fixed:
+a. **Serious, made by fix 1:** with an encrypted folder open, adding files to a normal folder above it (the top of the vault, say) was refused: `Transfers` took the first box "touched" for the one meant. Now `Job.into` is exactly the box the
+   target is in. No test had filled a job as the screen does; `whatWasPickedForALockedFolder...` does now, and the reviewer's harness ran the real `Transfers` on the corrected code: all targets right.
+b. A folder renamed while "Move ... into Private?" was on the screen: the box found for the question is handed on, not looked up again by its path. c. The second of two password windows in a row was swallowed (`asking`). d. PC tool: an unreadable block in
+   a header left the file out although the other two blocks were whole, or ended the tool.
 Not changed: an app that has a normal file open while its folder gets encrypted can read that one on until Vault locks.
 
 ## Test results
@@ -204,6 +209,9 @@ Android 16: the update changed no stored byte; Vault killed 6 times in the middl
 names the folder and restores the other 240; no name or content of the folder in the raw vault folder nor anywhere else on the device after the lock (files, databases, logs, recent apps, permissions); the film
 plays in VLC. Outside encrypted folders, 1.2.0 / this version / this version with a locked folder in the vault: start 1983 / 1766 / 1725 ms, open 3.40 / 3.27 / 3.29 s, Vault's processor time
 6080 / 6100 / 6080 ms, memory 42 / 46 / 46 MB (single values 27 to 54 in each), 20 s in the background 0 / 0 / 0 ms. Android 10: 857 / 835 ms, 0.59 / 0.55 s, 9320 / 8950 ms, 40 / 41 MB, 10 / 0 ms.
+Android 10, the same (two runs, both clean): 6 kills, all 301 files back; film in VLC; start 890 / 895 / 851 ms and 885 / 830 / 676 ms, open 0.64 / 0.76 / 0.93 s and 0.57 / 0.95 / 0.52 s, memory 40 / 41 / 41 and 41 / 45 / 42 MB; a folder open 32 MB.
+One earlier run on Android 10 stopped without a word at the film until its 45 minutes were over; two repeats passed, and another machine hung the same way before Android had even started, so it is put down to GitHub's machines.
+`use` on Android 16 passed on 2026-12-28 with the code of 2b4b41d; two later runs broke off while the OLD version was used, because the emulator's own System UI hung.
 Found there: 77 MB right after a password, because Android had not taken the password step's 32 MB back; now Vault gives them back at once.
 The plain Android 10 emulator gives an app 16 MB, less than Android 10 allows on a tablet (48 to 96): the password step fails there with "Not enough memory"; CI sets 96 (`tools/emulator_heap.sh`).
 Found by them and fixed: a delete that failed half-way still listed deleted files; a record or folder counted before its name was surely on the disk; an

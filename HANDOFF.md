@@ -23,8 +23,12 @@ byte for byte and in behaviour as in 1.2.0. Before the release: prove that, meas
 **State (keep this true):** done: design and its review; storage code (`core/BoxFormat.kt`, `Boxes.kt`, `Scrypt.kt`, changes in `Vault.kt`) with 68 JVM
 tests; PC recovery tool; screens (`EncryptedFolders.kt`, changes in `MainActivity`, `VaultProvider`, `Transfers`, `Thumbs`, `ViewerActivity`,
 `VaultApp`); device tests (`EncryptedFoldersTest`), end-to-end part `boxes`; two fresh reviews of the finished change, their points fixed (`BoxReviewTest`); README,
-CLAUDE.md. In progress: device and end-to-end tests in CI (runs "Build, test, release" and "Clean close, end to end" of the work branch). Next: fix what they show, write the
-speeds into the research file, CHECKPOINT, merge to `main`, release 1.3.0, check it installs over 1.2.0.
+CLAUDE.md, CHECKPOINT; end-to-end tests on Android 10 and 16 clean; a third look at the fixes, its four points fixed (commit 7a0ceb9: JVM tests and type check pass).
+**Stopped since 2026-12-29, 01:44Z:** GitHub starts no builds on this account ("recent account payments have failed or your spending limit needs to be increased"): the free build minutes of the month are most
+likely used up (this repo alone: about 1,800 of 2,000 in December, 764 of them by this work). It goes on when the month renews or Tj sets a payment method or budget. Tj was asked.
+**Exact next steps:** 1. `gh api -X POST repos/tjshea90/Vault/actions/workflows/build.yml/dispatches -f ref=claude/vault-encrypted-folders` and wait: device tests must pass on the last commit (about 15 minutes of the allowance;
+they have not run since 6392c3d/c9e706e, before the password-memory change and the last four fixes). 2. Merge the work branch into `main` with `[skip ci]` in the merge commit. 3. Release 1.3.0 ("How to resume", step 4; another 15 minutes). 4. Check the APK: signed CN=Vault,
+versionCode above 65. 5. Set this file to "released", report to Tj.
 
 ## Last job: "clean when closed" and default apps, released as v1.2.0 (2026-12-28)
 Work branch `claude/vault-clean-close-default-apps`, merged into `main`. Traces, decisions, reviews and all test results:
@@ -36,8 +40,9 @@ Tj's request, word for word (2026-12-27, 23:20Z):
 - **Done:** all of it. Tested on emulators with Android 10 and 16: JVM, device and end-to-end tests with the real APKs and VLC.
 - **Not tested:** Tj's own tablet, phone and vault; other players than VLC; an SD card.
 - **Open, Tj's:** install 1.2.0 over 1.1.1 and choose VLC under Settings > Default apps > Videos.
-- **To repeat the end-to-end test:** push a change to `tools/clean_close/**` on a `claude/` branch (six jobs of 10 to 25 minutes; results and
-  small pictures are in the job logs). The emulators are slow and can drop keys and swipes: look at the picture before you judge a failure.
+- **To repeat the end-to-end test:** by hand, best one part at a time (all eight jobs cost 150 to 250 build minutes):
+  `gh api -X POST repos/tjshea90/Vault/actions/workflows/clean-close.yml/dispatches -f ref=BRANCH -f 'inputs[parts]=["boxes"]' -f 'inputs[apis]=[29]'`; results and
+  small pictures are in the job logs. The emulators are slow and can drop keys and swipes: look at the picture before you judge a failure.
 - Never put a real file name, PIN, code or key of Tj's vault in this repo.
 
 ## Where things stand (2026-12-28)
