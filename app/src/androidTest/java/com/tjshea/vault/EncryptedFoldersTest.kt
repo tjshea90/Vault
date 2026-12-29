@@ -340,10 +340,14 @@ class EncryptedFoldersTest {
         val r = ctx.contentResolver
         fun names(u: Uri) = r.query(u, arrayOf("_display_name", "flags"), null, null, null)!!.use { q -> generateSequence { if (q.moveToNext()) q.getString(0) else null }.toList() }
         val a = VaultProvider.AUTHORITY
+        // As Android's Files app asks since Android 10.
+        fun found(q: String) = r.query(DocumentsContract.buildSearchDocumentsUri(a, "vault", q), arrayOf("_display_name"), android.os.Bundle().apply { putString(DocumentsContract.QUERY_ARG_DISPLAY_NAME, q) }, null)!!
+            .use { c -> generateSequence { if (c.moveToNext()) c.getString(0) else null }.toList() }
         for (open in listOf(true, false)) {
             if (!open) v.boxes.close(b)
             assertEquals(listOf("Open things", "plain notes.txt"), names(DocumentsContract.buildChildDocumentsUri(a, "d:")))
-            assertTrue(names(DocumentsContract.buildSearchDocumentsUri(a, "vault", mark)).isEmpty()); assertTrue(names(DocumentsContract.buildSearchDocumentsUri(a, "vault", "Private")).isEmpty())
+            assertEquals(listOf("plain notes.txt"), found("notes"))
+            assertEquals(emptyList<String>(), found(mark) + found("Private"))
             for (p in listOf("Private", "Private/$mark 1.jpg", "Private/$mark deep")) {
                 assertTrue(p, runCatching { r.query(VaultProvider.uriOf(p), null, null, null, null)!!.use { it.count } }.getOrDefault(0) == 0)
                 assertTrue(p, runCatching { r.openFileDescriptor(VaultProvider.uriOf(p), "r")!!.close() }.isFailure)
