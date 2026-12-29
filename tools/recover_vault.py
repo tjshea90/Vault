@@ -439,12 +439,20 @@ def tail_of(p):
 
 
 def head_of(p, n=HEADER):
-    """The first n bytes of p; nothing when they cannot be read (a bad sector), so that one bad file never stops the rest."""
-    try:
-        with open(p, "rb") as f:
-            return f.read(n)
-    except OSError:
-        return b""
+    """The first n bytes of p; zeros for a block that cannot be read (a bad sector), so that one bad file never stops the rest."""
+    out = b""
+    for at in range(0, n, BLOCK):
+        want = min(BLOCK, n - at)
+        try:
+            with open(p, "rb", buffering=0) as f:
+                f.seek(at)
+                got = f.read(want)
+        except OSError:
+            got = bytes(want)
+        out += got
+        if len(got) < want:
+            break
+    return out
 
 
 def open_key(src, code, paths, moving):
@@ -482,8 +490,7 @@ def open_key(src, code, paths, moving):
             tried += 1
             salt = h[12:28]
             enc, _ = derive(code, salt, ITERATIONS)
-            with open(p, "rb") as f:
-                h = f.read(BOX_HEAD)
+            h = head_of(p, BOX_HEAD)
             if h[:8] == BOX_FILE and box_id(h, enc, salt) is not None:
                 return enc, salt, note
             try:

@@ -34,6 +34,8 @@ class Job(val title: String) {
     val notes = ArrayList<String>()
     /** The encrypted folders it works in: it stops when one of them is locked, and then names no file any more. */
     val touched: MutableSet<Box> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /** The encrypted folder that what comes in is meant for: it goes there or nowhere, whatever becomes of the folder meanwhile. Null: a normal folder. */
+    var into: Box? = null
     fun add(n: Int) { doneBytes += n }
 }
 
@@ -63,9 +65,6 @@ class Transfers(
     }
 
     // ------------------------------------------------------------ in
-
-    /** The encrypted folder that what comes in with [job] is meant for: it goes there or nowhere, whatever becomes of the folder meanwhile. */
-    private fun into(job: Job): Box? = job.touched.firstOrNull()
 
     /** Files picked one by one (the picker, or shared from another app). */
     fun importUris(uris: List<Uri>, destDir: String, move: Boolean, job: Job) {
@@ -122,11 +121,11 @@ class Transfers(
                     if (recentlyWritten(f)) { job.failed.add("${s.name}: it is still being written; add it again in a minute"); return true }
                     if (moveInPath(f, destDir, s.name, job)) return true
                     // Into an encrypted folder nothing is renamed: copied and checked, then the original goes by its path.
-                    if (into(job) != null || v.boxes.over(destDir) != null) { copyInPath(f, destDir, s.name, true, job) { removeOriginal(s.uri) }; return true }
+                    if (job.into != null || v.boxes.over(destDir) != null) { copyInPath(f, destDir, s.name, true, job) { removeOriginal(s.uri) }; return true }
                 }
             }
             val input = cr.openInputStream(s.uri) ?: throw IOException("cannot be read")
-            input.use { v.importStream(destDir, s.name, it, s.size, s.modified, { n -> job.add(n) }, { job.cancelled }, into(job)) }
+            input.use { v.importStream(destDir, s.name, it, s.size, s.modified, { n -> job.add(n) }, { job.cancelled }, job.into) }
             if (move && !removeOriginal(s.uri)) synchronized(job.kept) { job.kept.add(s.name) }
         } catch (e: CancelledException) {
             job.cancelled = true
@@ -168,11 +167,11 @@ class Transfers(
         job.totalBytes = files.sumOf { maxOf(0, it.size) }
 
         val made = HashMap<String, String>() // relative folder -> path in the vault
-        made[""] = v.mkdir(destDir, rootName, into(job)).path
+        made[""] = v.mkdir(destDir, rootName, job.into).path
         for (d in all.filter { it.isDir }.sortedBy { it.rel.count { c -> c == '/' } }) {
             if (job.cancelled) return
             val parent = made[d.rel.substringBeforeLast('/', "")] ?: continue
-            made[d.rel] = v.mkdir(parent, d.name, into(job)).path
+            made[d.rel] = v.mkdir(parent, d.name, job.into).path
         }
         for (f in files) {
             if (job.cancelled || job.stoppedForSpace) break
@@ -268,7 +267,7 @@ class Transfers(
      * in (another disk), so the caller copies it.
      */
     private fun moveInPath(f: File, destDir: String, name: String, job: Job): Boolean {
-        if (into(job) != null) return false
+        if (job.into != null) return false
         val len = f.length()
         val path = f.path
         v.adopt(destDir, name, f.lastModified(), len, { v.store.moveOutFile(it, path) }) { tmp -> v.store.moveInFile(path, tmp) } ?: return false
@@ -280,7 +279,7 @@ class Transfers(
     /** Copies the file [f] in and checks it; then, for a [move], deletes it: by its path, or else [otherwise] (an SD card on Android 10). */
     private fun copyInPath(f: File, destDir: String, name: String, move: Boolean, job: Job, otherwise: () -> Boolean = { false }) {
         val size = f.length()
-        FileInputStream(f).use { v.importStream(destDir, name, it, size, f.lastModified(), { n -> job.add(n) }, { job.cancelled }, into(job)) }
+        FileInputStream(f).use { v.importStream(destDir, name, it, size, f.lastModified(), { n -> job.add(n) }, { job.cancelled }, job.into) }
         if (move && !f.delete() && !otherwise()) synchronized(job.kept) { job.kept.add(name) }
         if (move) synchronized(movedPaths) { movedPaths.add(f.path) }
     }
@@ -315,7 +314,7 @@ class Transfers(
             if (job.cancelled) return
             val parentRel = d.rel.substringBeforeLast('/', "")
             val parent = if (parentRel.isEmpty()) destDir else made[parentRel] ?: continue
-            made[d.rel] = runCatching { v.mkdir(parent, d.f.name, into(job)).path }.getOrElse { job.failed.add("${d.f.name}: ${it.message}"); continue }
+            made[d.rel] = runCatching { v.mkdir(parent, d.f.name, job.into).path }.getOrElse { job.failed.add("${d.f.name}: ${it.message}"); continue }
         }
         for (p in files) {
             if (job.cancelled || job.stoppedForSpace) break

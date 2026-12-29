@@ -33,8 +33,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class EncryptedFolders(private val a: MainActivity) {
     private val app get() = VaultApp.app
-    /** A password window is open. */
-    private var asking = false
+    /** The last password window; only one is shown at a time. */
+    private var asking: AlertDialog? = null
 
     companion object {
         private const val WARNING = "If you forget this password, the files are gone: nobody can reset it, and Vault's recovery code does not help. " +
@@ -183,7 +183,7 @@ class EncryptedFolders(private val a: MainActivity) {
         work: (List<CharArray>, () -> Boolean) -> String?, done: () -> Unit,
     ) {
         val v = app.vault ?: return
-        if (asking) { declined(); return } // tapped twice: one window is enough
+        if (asking?.isShowing == true) { declined(); return } // tapped twice: one window is enough
         val ended = AtomicBoolean()
         fun text(s: String?, color: Int = R.color.text2) = TextView(a).apply { this.text = s; textSize = 14f; setTextColor(a.getColor(color)) }
         val fields = hints.map { h ->
@@ -232,7 +232,6 @@ class EncryptedFolders(private val a: MainActivity) {
         var worked = false
         var working = false
         d.setOnDismissListener {
-            asking = false
             ended.set(true)
             for (f in fields) f.text.clear()
             if (!worked && app.vault === v) declined()
@@ -291,7 +290,7 @@ class EncryptedFolders(private val a: MainActivity) {
         }
         fields.last().setOnEditorActionListener { _, _, _ -> go(); true }
         d.show()
-        asking = true
+        asking = d
         d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { go() }
         fields[0].requestFocus()
     }

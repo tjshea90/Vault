@@ -477,6 +477,11 @@ class EncryptedFoldersTest {
             waitFor("the file") { v.entry("Private/$mark deep/box-pick.bin") != null }
         }
         assertEquals("nowhere else", 1, v.also { it.boxes.open(b, c(pw)) }.descendants("").count { it.name == "box-pick.bin" })
+        // An encrypted folder that is open does not get in the way of adding anywhere else: the normal way, at once.
+        inst.runOnMainSync { set("importBox", null); set("importDir", null); back.invoke(m, 14, Activity.RESULT_OK, Intent().putStringArrayListExtra(ImportActivity.EXTRA_PATHS, arrayListOf(f.path)).putExtra(ImportActivity.EXTRA_MOVE, false)) }
+        settle()
+        waitFor("the file beside it") { v.entry("box-pick.bin") != null }
+        assertEquals(3, v.entry("box-pick.bin")!!.fmt)
         assertTrue(f.isFile); f.delete()
     }
 

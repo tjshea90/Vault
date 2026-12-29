@@ -524,20 +524,20 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Runs [then] with the folder that what was picked goes to. When that is in an encrypted folder which was locked
+     * Runs [then] with the folder that what was picked goes to, and the encrypted one that is or holds it. When that was locked
      * meanwhile, its password is asked first: what was meant for it never lands in a normal folder.
      */
-    private fun into(then: (String) -> Unit) {
+    private fun into(then: (String, Box?) -> Unit) {
         val v = app.vault ?: return
         val id = importBox
         val d = importDir
         importBox = null
         importDir = null
-        if (id == null) { then(dir); return }
+        if (id == null) { then(dir, v.boxes.over(dir)); return }
         val b = v.boxes.list().firstOrNull { it.id == id }
         if (b == null) { toast("That encrypted folder is gone, so nothing was added"); return }
         encrypted.open(b, "What you picked goes into this folder.", { toast("Nothing was added") }) {
-            then(d?.takeIf { v.isDir(it) && v.boxes.over(it) === b } ?: b.path)
+            then(d?.takeIf { v.isDir(it) && v.boxes.over(it) === b } ?: b.path, b)
         }
     }
 
@@ -559,8 +559,9 @@ class MainActivity : Activity() {
                 val paths = data.getStringArrayListExtra(ImportActivity.EXTRA_PATHS).orEmpty().map { java.io.File(it) }
                 val move = data.getBooleanExtra(ImportActivity.EXTRA_MOVE, true)
                 if (paths.isEmpty()) return
-                into { target ->
-                    runJob(if (move) "Moving into Vault" else "Copying into Vault", if (move) "Moved into Vault" else "Copied into Vault", boxesOf(target)) { v, job ->
+                into { target, box ->
+                    runJob(if (move) "Moving into Vault" else "Copying into Vault", if (move) "Moved into Vault" else "Copied into Vault", listOfNotNull(box)) { v, job ->
+                        job.into = box
                         val t = transfers(v)
                         try { t.importPaths(paths, target, move, job) } finally { Stores.forget(this, t.movedPaths) }
                     }
@@ -570,8 +571,9 @@ class MainActivity : Activity() {
                 val uris = ArrayList<Uri>()
                 data.clipData?.let { c -> for (i in 0 until c.itemCount) uris.add(c.getItemAt(i).uri) }
                 if (uris.isEmpty()) data.data?.let { uris.add(it) }
-                if (uris.isNotEmpty()) importAsk(uris.size.let { if (it == 1) "1 file" else "$it files" }) { move, target ->
-                    runJob("Moving into Vault", if (move) "Moved into Vault" else "Copied into Vault", boxesOf(target)) { v, job ->
+                if (uris.isNotEmpty()) importAsk(uris.size.let { if (it == 1) "1 file" else "$it files" }) { move, target, box ->
+                    runJob("Moving into Vault", if (move) "Moved into Vault" else "Copied into Vault", listOfNotNull(box)) { v, job ->
+                        job.into = box
                         val t = transfers(v)
                         try { t.importUris(uris, target, move, job) } finally { Stores.forget(this, t.movedPaths) }
                     }
@@ -579,8 +581,9 @@ class MainActivity : Activity() {
             }
             REQ_TREE_IN -> {
                 val tree = data.data ?: return
-                importAsk("this folder and everything in it") { move, target ->
-                    runJob("Moving into Vault", if (move) "Moved into Vault" else "Copied into Vault", boxesOf(target)) { v, job ->
+                importAsk("this folder and everything in it") { move, target, box ->
+                    runJob("Moving into Vault", if (move) "Moved into Vault" else "Copied into Vault", listOfNotNull(box)) { v, job ->
+                        job.into = box
                         val t = transfers(v)
                         try { t.importTree(tree, target, move, job) } finally { Stores.forget(this, t.movedPaths) }
                     }
@@ -708,11 +711,11 @@ class MainActivity : Activity() {
 
     private var inboxBusy = false
 
-    private fun importAsk(what: String, go: (Boolean, String) -> Unit) = into { target ->
+    private fun importAsk(what: String, go: (Boolean, String, Box?) -> Unit) = into { target, box ->
         Ui.dialog(this).setTitle("Move into Vault?")
             .setMessage("Move $what into ${if (target.isEmpty()) "Vault" else target.substringAfterLast('/')}? Each original is removed only after its copy in the vault is checked.")
-            .setPositiveButton("Move") { _, _ -> go(true, target) }
-            .setNeutralButton("Copy, keep originals") { _, _ -> go(false, target) }
+            .setPositiveButton("Move") { _, _ -> go(true, target, box) }
+            .setNeutralButton("Copy, keep originals") { _, _ -> go(false, target, box) }
             .setNegativeButton("Cancel", null)
             .show()
     }
