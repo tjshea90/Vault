@@ -100,10 +100,10 @@ jobs:
           target: default
           profile: Nexus 7
           ram-size: 2048M
-          heap-size: 96M # the emulator's own 16 MB is less than any Android 10 tablet gives an app; an encrypted folder's password step needs 32
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
+            bash tools/emulator_heap.sh
             ./gradlew --no-daemon installDebug installDebugAndroidTest
             adb shell am instrument -w -e class com.tjshea.vault.ScreenshotTest com.tjshea.vault.test/androidx.test.runner.AndroidJUnitRunner
             mkdir -p shots && adb exec-out run-as com.tjshea.vault tar cf - -C files shots | tar xf - -C . || true
