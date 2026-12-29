@@ -53,6 +53,11 @@ class Settings(private val ctx: Context) {
         get() = p.getBoolean("askedAccess", false)
         set(v) { p.edit().putBoolean("askedAccess", v).apply() }
 
+    /** True once Tj has read what an encrypted folder can and can't do (shown before the first one). */
+    var toldAboutEncryption: Boolean
+        get() = p.getBoolean("toldAboutEncryption", false)
+        set(v) { p.edit().putBoolean("toldAboutEncryption", v).apply() }
+
     /** True once Tj said yes to hiding what is put in the vault folder (asked the first time it is found). */
     /**
      * Tj said yes to hiding what is put in the vault folder, for THIS folder (the yes is tied to the folder it was

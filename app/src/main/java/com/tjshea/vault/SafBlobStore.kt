@@ -131,7 +131,7 @@ class SafBlobStore(private val cr: ContentResolver, private val tree: Uri) : Blo
             if (n < 8) return@use false
             val head = ByteArray(8); val tail = ByteArray(8)
             android.system.Os.pread(fd, head, 0, 8, 0); android.system.Os.pread(fd, tail, 0, 8, n - 8)
-            head.contentEquals("TJVBLOB1".toByteArray()) || tail.contentEquals("TJVFOOT3".toByteArray())
+            BlobStore.isStored(head, tail)
         }
     }.getOrDefault(true)
 

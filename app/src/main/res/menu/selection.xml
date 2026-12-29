@@ -7,5 +7,9 @@
     <item android:id="@+id/s_rename" android:title="Rename" android:icon="@drawable/ic_edit" android:showAsAction="ifRoom" />
     <item android:id="@+id/s_export" android:title="Move out of Vault" android:icon="@drawable/ic_export" android:showAsAction="ifRoom" />
     <item android:id="@+id/s_open_with" android:title="Open with…" android:showAsAction="never" />
+    <item android:id="@+id/s_encrypt" android:title="Encrypt with a password…" android:showAsAction="never" />
+    <item android:id="@+id/s_box_lock" android:title="Lock" android:showAsAction="never" />
+    <item android:id="@+id/s_box_password" android:title="Change password" android:showAsAction="never" />
+    <item android:id="@+id/s_box_off" android:title="Turn off encryption" android:showAsAction="never" />
     <item android:id="@+id/s_info" android:title="Details" android:showAsAction="never" />
 </menu>

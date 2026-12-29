@@ -18,6 +18,7 @@ import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
 import android.system.ErrnoException
 import android.system.OsConstants
+import com.tjshea.vault.core.Box
 import com.tjshea.vault.core.ContentReader
 import com.tjshea.vault.core.Entry
 import com.tjshea.vault.core.Vault
@@ -31,7 +32,8 @@ import java.io.FileNotFoundException
  *  - the system file picker and the Files app show a "Vault" place while it is unlocked, so files can be
  *    saved into it or opened from it in any app. When locked it disappears.
  * Document ids are "d:" + the path inside the vault, or, for a file Vault itself opens in another app, "o:" + a code
- * that says nothing about the file ([addressFor]).
+ * that says nothing about the file ([addressFor]). Encrypted folders are never shown or reached by the first kind, open or
+ * not: Android's own Files app writes the names of the folders it showed to a database of its own.
  */
 class VaultProvider : DocumentsProvider() {
     companion object {
@@ -40,7 +42,7 @@ class VaultProvider : DocumentsProvider() {
         private const val PREFIX = "d:"
         private val reading: MutableSet<ReadCallback> = java.util.concurrent.ConcurrentHashMap.newKeySet()
         /** Players and viewers reading the open vault right now; the app does not lock while they read. */
-        fun openReads(): Int { val v = VaultApp.app.vault; return reading.count { it.v === v } }
+        fun openReads(): Int { val v = VaultApp.app.vault; return reading.count { it.v === v && it.r.usable } }
         /** Saves from other apps, one at a time, on their own thread. */
         private val saves = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "vault-saves") }
 
@@ -56,7 +58,9 @@ class VaultProvider : DocumentsProvider() {
         /** Ids of files Vault handed to another app itself: "o:" and a code that says nothing about the file. */
         private const val OPENED = "o:"
         /** The files handed out since the vault was opened, by that id. Empty while Vault is locked. */
-        private val opened = java.util.concurrent.ConcurrentHashMap<String, String>()
+        private val opened = java.util.concurrent.ConcurrentHashMap<String, Given>()
+        /** Where a handed-out file is, and the encrypted folder it is in. */
+        private class Given(val path: String, val box: Box?)
 
         /**
          * The address another app gets to open [e]. It holds no folder and no name (players and Android itself keep
@@ -64,17 +68,19 @@ class VaultProvider : DocumentsProvider() {
          * kind of file it is. The same file gets the same code each time, so a player can go on where Tj stopped.
          */
         fun addressFor(v: Vault, e: Entry): Uri {
-            val code = com.tjshea.vault.core.bytesToHex(com.tjshea.vault.core.hmac(v.keys.enc, "vault-open:" + (e.blob ?: e.path))).take(24)
+            // In an encrypted folder the code is made with that folder's own key.
+            val mac = if (e.box != null) v.boxes.openCode(e) else com.tjshea.vault.core.hmac(v.keys.enc, "vault-open:" + (e.blob ?: e.path))
+            val code = com.tjshea.vault.core.bytesToHex(mac).take(24)
             val ext = Files.knownExt(e.name)
             val id = OPENED + code + if (ext.isEmpty()) "" else ".$ext"
-            opened[id] = e.path
+            opened[id] = Given(e.path, e.box)
             return DocumentsContract.buildDocumentUri(AUTHORITY, id)
         }
 
-        /** Ends what [addressFor] gave out: at once here; the caller then takes the permissions back with the result. */
-        fun closeOpened(): List<Uri> {
-            val ids = opened.keys.toList()
-            opened.clear()
+        /** Ends what [addressFor] gave out (or only that of the folder [box]): at once here; the caller then takes the permissions back with the result. */
+        fun closeOpened(box: Box? = null): List<Uri> {
+            val ids = opened.filter { box == null || it.value.box === box }.keys.toList()
+            for (i in ids) opened.remove(i)
             return ids.map { DocumentsContract.buildDocumentUri(AUTHORITY, it) }
         }
 
@@ -129,11 +135,21 @@ class VaultProvider : DocumentsProvider() {
 
     /** The file or folder [id] stands for, to look at or read (null: the vault itself). */
     private fun entryOf(v: Vault, id: String): Entry? {
-        if (id.startsWith(OPENED)) return opened[id]?.let { v.entry(it) } ?: throw FileNotFoundException("Not open any more")
-        val p = pathOf(id)
+        if (id.startsWith(OPENED)) return opened[id]?.let { g -> v.entry(g.path)?.takeIf { it.box === g.box } } ?: throw FileNotFoundException("Not open any more")
+        val p = plainPath(v, id)
         if (p.isEmpty()) return null
         return v.entry(p) ?: throw FileNotFoundException("Not in the vault")
     }
+
+    /** The path in [id]; one that is, or is in, an encrypted folder is not there for other apps. */
+    private fun plainPath(v: Vault, id: String): String {
+        val p = pathOf(id)
+        if (p.isNotEmpty() && v.boxes.over(p) != null) throw FileNotFoundException("Not in the vault")
+        return p
+    }
+
+    /** True for a folder with an encrypted one in it: other apps can't delete or rename it. */
+    private fun holdsBox(v: Vault, path: String) = v.boxes.under(path).isNotEmpty()
 
     override fun queryRoots(projection: Array<out String>?): Cursor {
         val c = MatrixCursor(projection ?: ROOT_COLS)
@@ -179,7 +195,7 @@ class VaultProvider : DocumentsProvider() {
         row.add(Document.COLUMN_LAST_MODIFIED, e.modified)
         if (e.isDir) {
             row.add(Document.COLUMN_MIME_TYPE, Document.MIME_TYPE_DIR)
-            row.add(Document.COLUMN_FLAGS, Document.FLAG_DIR_SUPPORTS_CREATE or Document.FLAG_SUPPORTS_DELETE or Document.FLAG_SUPPORTS_RENAME)
+            row.add(Document.COLUMN_FLAGS, Document.FLAG_DIR_SUPPORTS_CREATE or if (VaultApp.app.vault?.let { holdsBox(it, e.path) } == true) 0 else Document.FLAG_SUPPORTS_DELETE or Document.FLAG_SUPPORTS_RENAME)
         } else {
             row.add(Document.COLUMN_MIME_TYPE, Files.mime(e.name))
             row.add(Document.COLUMN_SIZE, e.size)
@@ -198,9 +214,9 @@ class VaultProvider : DocumentsProvider() {
 
     override fun queryChildDocuments(parentDocumentId: String, projection: Array<out String>?, sortOrder: String?): Cursor {
         val v = vault()
-        val dir = pathOf(parentDocumentId)
+        val dir = plainPath(v, parentDocumentId)
         val c = MatrixCursor(projection ?: DOC_COLS)
-        for (e in Files.sorted(v.children(dir), Settings.SORT_NAME)) addRow(c, idOf(e.path), e)
+        for (e in Files.sorted(v.children(dir).filter { it.box == null }, Settings.SORT_NAME)) addRow(c, idOf(e.path), e)
         c.setNotificationUri(context!!.contentResolver, DocumentsContract.buildChildDocumentsUri(AUTHORITY, parentDocumentId))
         return c
     }
@@ -208,7 +224,7 @@ class VaultProvider : DocumentsProvider() {
     override fun querySearchDocuments(rootId: String, query: String, projection: Array<out String>?): Cursor {
         val v = vault()
         val c = MatrixCursor(projection ?: DOC_COLS)
-        for (e in v.search(query, 300)) addRow(c, idOf(e.path), e)
+        for (e in v.search(query, 300, boxed = false)) addRow(c, idOf(e.path), e)
         return c
     }
 
@@ -250,7 +266,7 @@ class VaultProvider : DocumentsProvider() {
     }
 
     /** Serves an open file to another app; once the vault locks, it reads nothing more. */
-    private class ReadCallback(val v: Vault, private val r: ContentReader) : ProxyFileDescriptorCallback() {
+    private class ReadCallback(val v: Vault, val r: ContentReader) : ProxyFileDescriptorCallback() {
         private var released = false
         override fun onGetSize(): Long = r.size
         override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
@@ -320,7 +336,7 @@ class VaultProvider : DocumentsProvider() {
 
     override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String {
         val v = vault()
-        val dir = pathOf(parentDocumentId)
+        val dir = plainPath(v, parentDocumentId)
         if (!v.isDir(dir)) throw FileNotFoundException("That folder is gone")
         if (mimeType == Document.MIME_TYPE_DIR) return idOf(v.mkdir(dir, displayName).path)
         var name = displayName
@@ -333,15 +349,17 @@ class VaultProvider : DocumentsProvider() {
 
     override fun deleteDocument(documentId: String) {
         val v = vault()
-        val p = pathOf(documentId)
+        val p = plainPath(v, documentId)
         if (p.isEmpty()) throw UnsupportedOperationException("The vault itself cannot be deleted")
+        if (holdsBox(v, p)) throw FileNotFoundException("It holds an encrypted folder")
         v.delete(listOf(p))
     }
 
     override fun renameDocument(documentId: String, displayName: String): String {
         val v = vault()
-        val p = pathOf(documentId)
+        val p = plainPath(v, documentId)
         if (p.isEmpty()) throw UnsupportedOperationException()
+        if (holdsBox(v, p)) throw FileNotFoundException("It holds an encrypted folder")
         return idOf(v.rename(p, displayName))
     }
 

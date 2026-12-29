@@ -144,6 +144,23 @@ class ScreenshotTest {
                 inst.runOnMainSync { d.listView.performItemClick(d.listView.getChildAt(last), last, last.toLong()) }
             }
             dialogShot("12-default-apps-chosen", open)?.let { d -> inst.runOnMainSync { d.dismiss() } }
+            // Encrypted folders: one locked, one open; its password; what is said before the first one; a new password.
+            val pw = "four random words here".toCharArray()
+            v.boxes.create("", "Finances", pw, pw).let { b -> v.importStream("Finances", "x", ByteArrayInputStream(ByteArray(9)), 9, 0); v.boxes.close(b) }
+            v.boxes.create("", "Medical", pw, pw).let { for (i in 1..3) add("Medical", "Letter $i.pdf", ByteArray(90_000)) }
+            app.settings.setLastDir(v.keys, "")
+            inst.runOnMainSync { current!!.finish() }
+            a = launch(MainActivity::class.java)
+            shot("13-encrypted-folders")
+            inst.runOnMainSync { app.settings.grid = true; a.recreate() }
+            shot("14-encrypted-folders-grid")
+            app.settings.grid = false
+            inst.runOnMainSync { (current as MainActivity).encrypted.open(v.boxes.at("Finances")!!) {} }
+            dialogShot("15-password")?.let { d -> inst.runOnMainSync { d.dismiss() } }
+            inst.runOnMainSync { (current as MainActivity).encrypted.encrypt(v.entry("Photos")!!) }
+            val told = dialogShot("16-before-the-first")
+            told?.let { d -> inst.runOnMainSync { d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick() } }
+            dialogShot("17-new-password", told)?.let { d -> inst.runOnMainSync { d.dismiss() } }
             // Vault's own picker for files and whole folders (with storage access, as after Tj allows it).
             for (p in listOf(android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
                 runCatching { inst.uiAutomation.grantRuntimePermission(ctx.packageName, p) }

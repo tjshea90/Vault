@@ -117,6 +117,55 @@ class SafStoreTest {
         assertEquals(60, File(base, KeyFile.NAME).length())
     }
 
+    /** Encrypted folders (1.3.0) on this kind of storage: made from a normal one, cut off, gone on with, moved, renamed, turned off. */
+    @Test fun anEncryptedFolder_survivesReopening_andComesBack() {
+        val pw = "horse battery staple"; val pw2 = "another long password"
+        fun c(s: String) = s.toCharArray()
+        val want = LinkedHashMap<String, ByteArray>()
+        val v = Vault.create(store(), code)
+        fun add(d: String, n: String, size: Int) { val b = ("ZEBRASECRET$n".toByteArray() + Random(size).nextBytes(size)); v.importStream(d, n, ByteArrayInputStream(b), b.size.toLong(), 1_600_000_000_000); want["$d/$n"] = b }
+        for (i in 1..6) add("Docs/Private", "zebra $i.pdf", 30_000 * i)
+        add("Docs/Private/Zebra deep", "zebra notes.txt", 100)
+        add("Docs", "plain.txt", 500)
+        val outside = stored(File(base, BlobStore.DATA_DIR)).associate { it.name to it.readBytes().toList() }.filterKeys { it == v.entry("Docs/plain.txt")!!.blob }
+        fun same(x: Vault, from: String = "Docs/Private", to: String = from) { for ((p, b) in want) assertArrayEquals(p, b, x.content(if (p.startsWith("$from/")) to + p.substring(from.length) else p)) }
+
+        val b = v.boxes.convert("Docs/Private", c(pw), c(pw))
+        var n = 0
+        assertTrue("stopped in the middle", v.boxes.encryptRest(b, com.tjshea.vault.core.BoxWork({ n++ }, {}, { n > 3 })).cancelled)
+        same(v)
+        // Opened again, as after a kill: both kinds of files are there, and the rest is encrypted.
+        val v2 = Vault.openWithCode(store(), code)
+        val b2 = v2.boxes.at("Docs/Private")!!
+        assertFalse(v2.boxes.open(b2, c(pw2)))
+        assertTrue(v2.boxes.open(b2, c(pw)))
+        same(v2)
+        val r = v2.boxes.encryptRest(b2)
+        assertTrue(r.failed.toString(), r.finished)
+        same(v2)
+        for (f in stored(File(base, BlobStore.DATA_DIR))) assertFalse(String(f.readBytes(), Charsets.ISO_8859_1).contains("ZEBRASECRET1"))
+        assertTrue(v2.boxes.changePassword(b2, c(pw), c(pw2), c(pw2)))
+        assertEquals("Papers", v2.rename("Docs", "Papers"))
+        v2.rename("Papers/Private", "Secret")
+
+        val v3 = Vault.openWithCode(store(), code)
+        val b3 = v3.boxes.at("Papers/Secret")!!
+        assertEquals(emptyList<String>(), v3.search("zebra").map { it.path })
+        assertFalse(v3.boxes.open(b3, c(pw)))
+        assertTrue(v3.boxes.open(b3, c(pw2)))
+        for ((p, x) in want) assertArrayEquals(p, x, v3.content(p.replace("Docs/Private", "Papers/Secret").replace("Docs/", "Papers/")))
+        assertEquals(1, v3.move(listOf("Papers/Secret/zebra 1.pdf"), "Papers"))
+        assertEquals(3, v3.entry("Papers/zebra 1.pdf")!!.fmt)
+        val off = v3.boxes.turnOff(b3)
+        assertTrue(off.failed.toString(), off.finished)
+
+        val v4 = Vault.openWithCode(store(), code)
+        assertTrue(v4.boxes.list().isEmpty())
+        for ((p, x) in want) assertArrayEquals(p, x, v4.content(if (p.endsWith("zebra 1.pdf")) "Papers/zebra 1.pdf" else p.replace("Docs/Private", "Papers/Secret").replace("Docs/", "Papers/")))
+        assertTrue("the file outside keeps its stored content", outside.isNotEmpty() && outside.all { (k, x) -> File(File(base, BlobStore.DATA_DIR), k).readBytes().toList().take(500) == x.take(500) })
+        assertTrue(File(base, BlobStore.DATA_DIR).listFiles()!!.none { it.name.startsWith(BlobStore.TEMP_PREFIX) })
+    }
+
     /** 1.1.0: what Tj moves into the vault folder with File Manager+ is hidden when Vault opens (copied in here). */
     @Test fun foldersPutInTheVaultFolder_areHidden_throughThePicker() {
         val v = Vault.create(store(), code)

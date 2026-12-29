@@ -34,6 +34,7 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.VideoView
+import com.tjshea.vault.core.isInside
 import java.io.InputStreamReader
 import java.util.concurrent.Executors
 import kotlin.math.max
@@ -69,9 +70,28 @@ class ViewerActivity : Activity() {
             }
         }
 
-        fun intent(c: Context, path: String, siblings: List<String>): Intent =
-            Intent(c, ViewerActivity::class.java).putExtra(EXTRA_PATH, path).putExtra(EXTRA_SIBLINGS, siblings.toTypedArray())
+        fun intent(c: Context, path: String, siblings: List<String>): Intent {
+            val i = Intent(c, ViewerActivity::class.java)
+            val boxes = VaultApp.app.vault?.boxes?.list().orEmpty()
+            // A search finds files of both kinds: one of an encrypted folder among [siblings] is enough.
+            if (boxes.none { b -> isInside(path, b.path) || siblings.any { isInside(it, b.path) } }) return i.putExtra(EXTRA_PATH, path).putExtra(EXTRA_SIBLINGS, siblings.toTypedArray())
+            // Android keeps what an intent holds: of a file in an encrypted folder it gets a number only.
+            val n = ++handed
+            inBox[n] = path to siblings
+            return i.putExtra(EXTRA_NUMBER, n)
+        }
+
+        /** Vault, or an encrypted folder, was locked. */
+        fun forgetNames() = inBox.clear()
+
+        private const val EXTRA_NUMBER = "number"
+        private var handed = 0
+        /** What the numbers stand for, in memory only: the file a viewer shows now, and those around it. Main thread. */
+        private val inBox = HashMap<Int, Pair<String, List<String>>>()
     }
+
+    /** The number this viewer was given for a file in an encrypted folder; 0 for any other file. */
+    private var number = 0
 
     private val app get() = VaultApp.app
     private val ui = Handler(Looper.getMainLooper())
@@ -91,8 +111,10 @@ class ViewerActivity : Activity() {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (app.vault == null) { finish(); return }
-        path = state?.getString(EXTRA_PATH) ?: intent.getStringExtra(EXTRA_PATH) ?: run { finish(); return }
-        siblings = intent.getStringArrayExtra(EXTRA_SIBLINGS)?.toList()?.takeIf { path in it } ?: listOf(path)
+        number = intent.getIntExtra(EXTRA_NUMBER, 0)
+        val held = inBox[number]
+        path = held?.first ?: state?.getString(EXTRA_PATH) ?: intent.getStringExtra(EXTRA_PATH) ?: run { finish(); return }
+        siblings = (held?.second ?: intent.getStringArrayExtra(EXTRA_SIBLINGS)?.toList())?.takeIf { path in it } ?: listOf(path)
 
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         content = FrameLayout(this)
@@ -126,7 +148,7 @@ class ViewerActivity : Activity() {
 
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
-        out.putString(EXTRA_PATH, path)
+        if (number == 0) out.putString(EXTRA_PATH, path)
         video?.let { out.putInt("pos", it.currentPosition) }
     }
 
@@ -138,6 +160,7 @@ class ViewerActivity : Activity() {
     override fun onDestroy() {
         super.onDestroy()
         app.removeLockListener(onLock)
+        if (isFinishing) inBox.remove(number)
         if (::content.isInitialized) closeContent()
         work.shutdown()
     }
@@ -160,6 +183,7 @@ class ViewerActivity : Activity() {
     private fun show(p: String, startMs: Int = 0) {
         closeContent()
         path = p
+        if (number != 0) inBox[number] = p to siblings
         title.text = p.substringAfterLast('/')
         bar.visibility = View.VISIBLE
         when (modeOf(p)) {

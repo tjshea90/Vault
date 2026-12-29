@@ -1,4 +1,4 @@
-# Checkpoint — Vault (2026-12-28)
+# Checkpoint — Vault (2026-12-29)
 
 ## Done
 - App complete for a first try: scrambled storage with recovery code, chosen SAF folder, file-manager screens (list/grid, sort, search, folders, thumbnails, move in/out, copy/move, rename, delete, info), PIN lock that locks on screen-off and background, setup/restore, Share → Vault, storage provider (Vault shows in the system Files app and pickers while unlocked, seekable for video).
@@ -44,12 +44,22 @@
   job not stopped by the lock, Back at the top on Android 12+ only hid Vault. Two independent reviews. Findings, decisions and
   test results: `research/CLEAN_CLOSE_2026-12-27.md`. New end-to-end test with the real APKs and VLC: `tools/clean_close/e2e.py`.
 
+- 1.3.0 (Tj, 2026-12-28: "the goal is for selected folders only to have their own password and strong encryption, but no compression ... The rest
+  of the files and folders outside these encrypted ones should behave normally as they already do with no changes"): encrypted folders. AES-256
+  over every byte and every name, a password per folder (scrypt), Google Tink's streaming format, so films seek. Encrypt an existing folder, make a
+  new one, lock, change the password, turn it off; every step can be cut off and goes on later. Other apps never see such a folder; the computer
+  recovery tool opens it with its password. Design reviewed before the code, the finished change by two fresh reviewers. Design, format, limits, reviews, tests and speeds:
+  `research/ENCRYPTED_FOLDERS_2026-12-28.md`. New: `core/Boxes.kt`, `BoxFormat.kt`, `Scrypt.kt`, `EncryptedFolders.kt`, tests `Box*Test`, `EncryptedFoldersTest`,
+  end-to-end part `boxes`.
+
 ## Open
 - Signing: permanent key in signing/ from version 1.0.1. 1.0.0 used a throwaway key, so moving to 1.0.1 needs one uninstall.
 - Unverified: whether File Manager+ lists third-party storage providers; FM+ shares cannot delete the original (the app says so).
 
 ## Next
-- Tj installs 1.2.0 over 1.1.1, picks VLC under Settings > Default apps > Videos, plays a video, swipes Vault away and sees that
+- Tj installs 1.3.0 over 1.2.0, tries an encrypted folder with a few unimportant files first, then with a copy of the important ones kept elsewhere. Of interest from the
+  tablet: how long "One moment" takes at a password, and the speeds in Settings > About this vault.
+- From 1.2.0, still to check: picks VLC under Settings > Default apps > Videos, plays a video, swipes Vault away and sees that
   the PIN is asked for again. Previews are made anew after each unlock: is that fast enough on the tablet?
 - From 1.1.1, still to check: old files open; About shows the full folder path; add a folder; move a
   folder into the vault folder with File Manager+ and reopen; delete a few selected files and see their names listed.

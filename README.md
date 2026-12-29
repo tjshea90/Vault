@@ -13,7 +13,7 @@ file manager, and keeps what is inside out of sight of guests, the gallery and o
   enough that nothing can be opened, previewed or recognised (pictures, films, documents and archives all need
   their start or end), and it costs almost nothing: the tablet unscrambles at most 1.25 MB per file and reads the
   rest as it is. The goal is hiding from file managers, the gallery and guests, not strong encryption: someone
-  with a computer and skill could read the middle of a large file.
+  with a computer and skill could read the middle of a large file. For strong encryption see "Encrypted folders".
 - Opening a file reads it through Vault, which unscrambles on the fly: nothing is ever written out in the clear.
   When Vault locks, an app it opened a file in can read no more of it.
 - Files saved by 1.0.3 and 1.0.4 still open. They are re-stored in the light format in the background, one at a
@@ -27,6 +27,26 @@ file manager, and keeps what is inside out of sight of guests, the gallery and o
   in its settings), text you copied, and files you moved out.
 - Limits: someone with root on the tablet could try PINs without the wait; a guest can still delete the folder,
   so give it a dull name.
+
+## Encrypted folders (1.3.0)
+Any folder in the vault can get **a password of its own** and strong encryption, comparable to a RAR archive with encrypted
+names. Everything outside such folders stays exactly as described above.
+- **Make one:** long-press a folder > ⋮ > **Encrypt with a password…**, or + > **New encrypted folder**. Folders may share a
+  password or have different ones. Tap it and type the password to open it; then it works like any other folder. It locks
+  when Vault locks, or with ⋮ > **Lock this folder**. The long-press menu also has **Change password** and **Turn off encryption**.
+- **What it does:** every byte of each file and every file and folder name in it is encrypted with AES-256 (AES-GCM, so
+  changed or damaged data is noticed and never shown as right). Nothing is compressed. Files are decrypted only while they are
+  read, 64 KB at a time, so films start and seek at once, and nothing is written out decrypted.
+- **If you forget the password, the files are gone.** Nobody can reset it and the recovery code does not help. A short password
+  can be guessed by someone with a copy of the storage: use a long one (four or five random words), not a PIN. The
+  password step is slow on purpose (scrypt).
+- **What still shows without the password:** that the folder is there, its own name, how many files it has and about how big
+  each is. Someone with the tablet can also delete the folder.
+- **What Vault can't take back:** old copies of files that were in the vault or on the tablet before they were encrypted can stay on the
+  storage chip until that space is used again, and an app that opened a file may keep a copy of its own.
+- Encrypting a folder writes each file anew and checks it before the old copy goes; stopped or cut off at any moment, it
+  goes on when you open the folder the next time. Moving files in or out of it does the same, so big films take a while.
+- On a computer, the recovery tool asks for each folder's password (or `--passwords FILE`, one per line).
 
 ## Keeping files safe
 - Every copy (into the vault, out of it, inside it) is written under a hidden temporary name, read back and

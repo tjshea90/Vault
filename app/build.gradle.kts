@@ -24,7 +24,7 @@ android {
         resourceConfigurations += listOf("en")
     }
 
-    // The permanent release key is kept in this private repository (Tj's choice, 2026-12-16), so every
+    // The permanent release key is kept in this repository (Tj's choice, 2026-12-16; public since 2026-12-29), so every
     // build from CI or a local checkout signs the same way and updates install over each other.
     val ks = rootProject.file("signing/vault-release.jks")
     val ksProps = Properties().apply {
@@ -80,6 +80,9 @@ kotlin {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    // Only to check Vault's own encryption against two well-known libraries; nothing of them is in the APK.
+    testImplementation("com.google.crypto.tink:tink:1.18.0")
+    testImplementation("org.bouncycastle:bcprov-jdk18on:1.82")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test:rules:1.6.1")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
