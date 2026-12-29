@@ -993,8 +993,27 @@ def boxes():
     check(r.returncode == 0 and d.returncode == 0, f"with the password too: all {len(want) + len(papers)} files come back byte for byte {d.stdout[:400]}")
 
 
+def first_starts(label, n=5):
+    """How long a film from the vault takes to play when VLC starts for the very first time (its data wiped each time)."""
+    took = []
+    for i in range(n):
+        sh("am force-stop org.videolan.vlc; pm clear org.videolan.vlc"); allow()
+        unlock(); go(f"{MARK} films"); tap(f"^{MARK} film.mp4$"); t0 = time.time()
+        time.sleep(5); got_it(); no_tips()
+        while time.time() - t0 < 150 and not playing()[0]: time.sleep(0.3)
+        took.append(round(time.time() - t0) if playing()[0] else 999)
+        sh("input keyevent 3"); time.sleep(1); sh("am force-stop org.videolan.vlc"); leave()
+    notes.append(f"{label}: a film plays in a VLC that starts for the very first time after {sorted(took)[n // 2]} s {took}"); say(notes[-1])
+
+
 def main():
     prepare()
+    if PART == "first":
+        unlock(); menu("Settings"); tap("^Default apps$"); time.sleep(1.5); tap("^Videos$"); time.sleep(1.5); tap("^VLC$"); time.sleep(1.5); tap("(?i)^done$"); leave()
+        first_starts("the version before")
+        updated()
+        first_starts("the new version")
+        return
     if PART == "boxes":
         start(); pin(); opened(); time.sleep(1); sh("input keyevent 3"); time.sleep(1)
         measure("the version before")
