@@ -7,12 +7,10 @@ Keep this file true at every push; `CHECKPOINT.md` keeps the full list of what i
 Work branch `claude/vault-encrypted-folders` (from `main` at 01f9e2f, = released 1.2.0). Design, findings, reviews, test results and the exact next step:
 `research/ENCRYPTED_FOLDERS_2026-12-28.md` (read its section "Steps" first).
 
-Tj's order, word for word (2026-12-28):
-> Is it possible for the vault app to have certain selected folders which I choose that may or may not have different passwords and a high level of encryption similar to rar files? For example, I could keep my financial documents in highly encrypted folders with their own passwords inside the vault, and any file inside this folder had its file name encrypted as well as strong rar-type file encryption which is essentially unrecoverable without the password? Rar can do this, but I'd like the same functionality inside vault app, and if possible, the files still open and behave like regular files in a file manager. They would be encrypted, not compressed
-
-> Yes Build it, the goal is for selected folders only to have their own password and strong encryption, but no compression. They should still load and work as fast as possible, but have rar level file and file name compression based on the password I set. The rest of the files and folders outside these encrypted ones should behave normally as they already do with no changes.
-
-> Correction, I said "rar level file and file name compression based" but I meant encryption, not compression
+Tj's order (2026-12-28, shortened): folders they pick get their own password (several may share one) and "strong rar-type file encryption which is
+essentially unrecoverable without the password", file names included, "encrypted, not compressed"; files in them "still open and behave like regular files
+in a file manager" and "load and work as fast as possible"; "The rest of the files and folders outside these encrypted ones should behave normally as they
+already do with no changes."
 
 What must hold, most important first: (A) no stored file is ever lost or damaged, whatever is cut off; (B) really strong encryption from standard
 building blocks, design reviewed before it is built on; (C) no name or content leaks around the folder; (D) moves, rename, delete, sub-folders, wrong
@@ -24,10 +22,9 @@ byte for byte and in behaviour as in 1.2.0. Before the release: prove that, meas
 tests; PC recovery tool; screens (`EncryptedFolders.kt`, changes in `MainActivity`, `VaultProvider`, `Transfers`, `Thumbs`, `ViewerActivity`,
 `VaultApp`); device tests (`EncryptedFoldersTest`), end-to-end part `boxes`; two fresh reviews of the finished change, their points fixed (`BoxReviewTest`); README,
 CLAUDE.md, CHECKPOINT; end-to-end tests on Android 10 and 16 clean; a third look at the fixes, its four points fixed (commit 7a0ceb9: JVM tests and type check pass).
-**Stopped since 2026-12-29, 01:44Z:** GitHub starts no builds on this account ("recent account payments have failed or your spending limit needs to be increased"): the free build minutes of the month are most
-likely used up (this repo alone: about 1,800 of 2,000 in December, 764 of them by this work). It goes on when the month renews or Tj sets a payment method or budget. Tj was asked.
-**Exact next steps:** 1. `gh api -X POST repos/tjshea90/Vault/actions/workflows/build.yml/dispatches -f ref=claude/vault-encrypted-folders` and wait: device tests must pass on the last commit (about 15 minutes of the allowance;
-they have not run since 6392c3d/c9e706e, before the password-memory change and the last four fixes). 2. Merge the work branch into `main` with `[skip ci]` in the merge commit. 3. Release 1.3.0 ("How to resume", step 4; another 15 minutes). 4. Check the APK: signed CN=Vault,
+**Builds:** GitHub started none from 2026-12-29, 01:44Z (free minutes for private repos used up). Tj made the repo public at 03:11Z and said "Build it now";
+builds start again and cost nothing while it is public. Run 52439163729 (03:14Z) is the device test of the final code.
+**Exact next steps:** 1. `gh api -X POST repos/tjshea90/Vault/actions/workflows/build.yml/dispatches -f ref=claude/vault-encrypted-folders` and wait: device tests must pass on the last commit (started: run 52439163729). 2. Merge the work branch into `main` with `[skip ci]` in the merge commit. 3. Release 1.3.0 ("How to resume", step 4; another 15 minutes). 4. Check the APK: signed CN=Vault,
 versionCode above 65. 5. Set this file to "released", report to Tj.
 
 ## Last job: "clean when closed" and default apps, released as v1.2.0 (2026-12-28)

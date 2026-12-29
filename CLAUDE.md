@@ -76,9 +76,13 @@ the GitHub Release. Separate from the novig / Vigilant projects; nothing here to
   the vault's own folder (or any folder holding a `.vk`) into the vault. A long job is cancelled when the vault
   locks, and unlocking waits for it to stop (`VaultApp.running`, `waitForJobs`).
 - **Release check first, every time (Tj, 2026-12-26; rule 3 of "Standing rules for all work" in `CLAUDE.md`):** before a `v*` tag, which publishes a release, compare with the last released version. Nothing that worked may be broken, slower or gone, and no more battery, CPU or RAM than needed (look for battery leaks and races). Write what was tested, and what was not, into the handoff.
-- The permanent release key is committed in `signing/` (Tj's choice, 2026-12-16; the repo is private): every
+- The permanent release key is committed in `signing/` (Tj's choice, 2026-12-16, when the repo was private): every
   build signs with it, so updates install over each other. Never print the passwords, never make the repo
-  public, never replace the key (a new key forces an uninstall). CI fails a release not signed CN=Vault.
+  public, never replace the key (a plain new key forces an uninstall). CI fails a release not signed CN=Vault.
+- **The repo is public since 2026-12-29 (Tj did it, to get free builds);** look at `gh api repos/tjshea90/Vault --jq .visibility`
+  before you rely on either. While it is public, everybody can read the files, the history, the build logs, artifacts and
+  pictures, and has the signing key and its password: never let any of these show anything of Tj's vault, and install only
+  APKs from this repo's own releases page. Changing the visibility or the key is Tj's decision, never a session's.
 
 ## Checks without an Android SDK (this container cannot download it)
 - `cd tools/localcheck && gradle -q test` — the core and its tests on the JVM.

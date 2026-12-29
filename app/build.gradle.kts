@@ -24,7 +24,7 @@ android {
         resourceConfigurations += listOf("en")
     }
 
-    // The permanent release key is kept in this private repository (Tj's choice, 2026-12-16), so every
+    // The permanent release key is kept in this repository (Tj's choice, 2026-12-16; public since 2026-12-29), so every
     // build from CI or a local checkout signs the same way and updates install over each other.
     val ks = rootProject.file("signing/vault-release.jks")
     val ksProps = Properties().apply {

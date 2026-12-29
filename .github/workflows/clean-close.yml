@@ -3,7 +3,8 @@ name: Clean close, end to end
 # Real release APKs on emulators, with VLC: a vault made by the released version is used, updated, opened in VLC, swiped
 # away, killed and restarted; every stored byte must stay, and no file name may be left on the device
 # (tools/clean_close/e2e.py). Part "boxes": encrypted folders, updated from 1.2.0. Only by hand (Run workflow), and
-# better one part at a time: all eight jobs take 150 to 250 of the 2,000 free build minutes a month that all private repos share.
+# better one part at a time: all eight jobs take 150 to 250 build minutes (free while the repo is public; as a private one it
+# shares about 2,000 free minutes a month with all of Tj's private repos).
 on:
   workflow_dispatch:
     inputs:
