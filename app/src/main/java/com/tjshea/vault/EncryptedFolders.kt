@@ -286,6 +286,7 @@ class EncryptedFolders(private val a: MainActivity) {
                         a.getSystemService(InputMethodManager::class.java).showSoftInput(f, 0)
                     }
                 }
+                Runtime.getRuntime().gc() // the 32 MB of the password step go back now, not whenever Android gets to it
             }
         }
         fields.last().setOnEditorActionListener { _, _, _ -> go(); true }

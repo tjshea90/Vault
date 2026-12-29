@@ -5,6 +5,9 @@ name: Clean close, end to end
 # (tools/clean_close/e2e.py). Part "boxes": encrypted folders, updated from 1.2.0. By hand (Run workflow), or on a push to a claude/ branch that changes these two files.
 on:
   workflow_dispatch:
+    inputs:
+      parts: { description: 'Parts to run', default: '["use", "vlc", "kill", "boxes"]' }
+      apis: { description: 'Android versions', default: '[29, 36]' }
   push:
     branches: ['claude/**']
     paths: ['tools/clean_close/**', '.github/workflows/clean-close.yml']
@@ -13,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: clean-close-${{ github.ref }}
+  group: clean-close-${{ github.ref }}-${{ inputs.parts }}
   cancel-in-progress: true
 
 jobs:
@@ -41,11 +44,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [use, vlc, kill, boxes]
-        api: [29, 36]
-        include:
-          - { api: 29, arch: x86, target: default, profile: Nexus 7 }
-          - { api: 36, arch: x86_64, target: google_apis, profile: pixel_6 }
+        part: ${{ fromJSON(inputs.parts || '["use", "vlc", "kill", "boxes"]') }}
+        api: ${{ fromJSON(inputs.apis || '[29, 36]') }}
+    env: { ARCH: "${{ matrix.api == 29 && 'x86' || 'x86_64' }}" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -54,7 +55,7 @@ jobs:
         run: |
           B=https://download.videolan.org/pub/videolan/vlc-android
           V=$(curl -fsSL $B/ | grep -oE 'href="[0-9]+\.[0-9]+\.[0-9]+/' | tr -d 'href="/' | sort -V | tail -1)
-          F=$(curl -fsSL $B/$V/ | grep -oE 'href="VLC-Android-[0-9.]+-${{ matrix.arch }}\.apk"' | cut -d'"' -f2 | head -1)
+          F=$(curl -fsSL $B/$V/ | grep -oE 'href="VLC-Android-[0-9.]+-'"$ARCH"'\.apk"' | cut -d'"' -f2 | head -1)
           echo "VLC $V $F"; curl -fsSL -o work/vlc.apk "$B/$V/$F"; ls -l work
           sudo apt-get install -y -q ffmpeg >/dev/null
           pip install --quiet cryptography
@@ -68,9 +69,9 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
-          arch: ${{ matrix.arch }}
-          target: ${{ matrix.target }}
-          profile: ${{ matrix.profile }}
+          arch: ${{ env.ARCH }}
+          target: ${{ matrix.api == 29 && 'default' || 'google_apis' }}
+          profile: ${{ matrix.api == 29 && 'Nexus 7' || 'pixel_6' }}
           ram-size: ${{ matrix.api == 29 && '2048M' || '4096M' }}
           disk-size: 4500M
           disable-animations: true

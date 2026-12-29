@@ -13,6 +13,7 @@ folders: OLD.apk is the version before them; the update, speed, encrypting with 
 VLC, what is left on the device, everything out again with the code and the password). None: all but boxes.
 """
 import io, os, random, re, subprocess, sys, tarfile, time, zipfile
+import faulthandler, threading
 import xml.etree.ElementTree as ET
 
 OLD, NEW, VLC, WORK = sys.argv[1:5]
@@ -27,7 +28,24 @@ problems = []
 notes = []
 
 
-def say(s): print(f"[{time.time() - T0:6.1f}] {s}", flush=True)
+last_word = time.time()
+
+
+def say(s):
+    global last_word
+    last_word = time.time()
+    print(f"[{time.time() - T0:6.1f}] {s}", flush=True)
+
+
+def watch(most=600):
+    """Nothing said for that long: where this test and the device stand is printed, and it ends (a hang would otherwise leave no word)."""
+    while time.time() - last_word < most: time.sleep(5)
+    print(f"[{time.time() - T0:6.1f}] nothing for {most} s; this test stands at:", flush=True)
+    faulthandler.dump_traceback(file=sys.stdout, all_threads=True)
+    for c in ("dumpsys activity activities | grep -E 'ResumedActivity|ANR'", "dumpsys window | grep -E 'mCurrentFocus'", "ps -A | grep -E 'vault|videolan'", f"kill -3 $(pidof {PKG}); sleep 3; ls -t /data/anr | head -1; cat /data/anr/$(ls -t /data/anr | head -1) | head -400", "logcat -b all -d -t 300"):
+        try: print(f"$ {c}\n" + subprocess.run(["adb", "shell", c], capture_output=True, timeout=60).stdout.decode("utf-8", "replace")[-20000:], flush=True)
+        except Exception as x: print(f"$ {c}: {x}", flush=True)
+    os._exit(3)
 
 
 def check(ok, what):
@@ -46,6 +64,7 @@ def adb(*a, timeout=120, text=True):
 def sh(cmd, timeout=120): return adb("shell", cmd, timeout=timeout).replace("\r", "")
 
 
+threading.Thread(target=watch, daemon=True).start()
 SDK = int(sh("getprop ro.build.version.sdk").strip() or 0)
 n_shot = 0
 
@@ -922,8 +941,9 @@ def boxes():
 
     say("--- a film from it in VLC, and then the lock")
     menu("Settings"); tap("^Default apps$"); time.sleep(1.5); tap("^Videos$"); time.sleep(1.5); tap("^VLC$"); time.sleep(1.5); tap("(?i)^done$")
+    say("      VLC is chosen for videos")
     go("Papers"); time.sleep(4); shot("papers")
-    tap(f"^{FILM}$"); time.sleep(5); got_it(); no_tips()
+    tap(f"^{FILM}$"); say("      the film is tapped"); time.sleep(5); got_it(); no_tips(); say("      its first screens are closed")
     end = time.time() + 15
     while time.time() < end and not playing()[0]: time.sleep(0.5)
     a = playing(); time.sleep(10); b = playing(); shot("film-from-an-encrypted-folder")
