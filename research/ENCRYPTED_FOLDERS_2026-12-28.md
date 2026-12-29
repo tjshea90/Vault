@@ -10,9 +10,9 @@ In the code an encrypted folder is called a **box** (`core/Box*.kt`); on the scr
 - [x] Fresh cryptography review of the design; findings checked and settled (section "Design review"); this text is the design after it
 - [x] Core (`core/`), JVM tests, PC recovery tool. Results: section "Test results"
 - [x] App: screens, provider, search, previews, background work (written and type-checked)
-- [ ] Device tests, end-to-end tests (Android 10 and a new one), speed
+- [x] Device tests, end-to-end tests (Android 10 and a new one), speed
 - [x] Fresh review of the finished change (two agents); findings checked and fixed (section "Review of the finished change")
-- [ ] README, CLAUDE.md, CHECKPOINT, HANDOFF; release 1.3.0; check it installs over 1.2.0
+- [x] README, CLAUDE.md, CHECKPOINT, HANDOFF; release 1.3.0; it installs over 1.2.0 (end-to-end part `boxes`)
 
 Local checks in a cloud session: Maven Central may answer 429; a Gradle init script in `~/.gradle/init.d` that points
 `https://repo.maven.apache.org/maven2` to Google's official mirror `https://maven-central.storage-download.googleapis.com/maven2/` helps (not in the repo).

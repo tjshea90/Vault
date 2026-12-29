@@ -44,7 +44,7 @@
   job not stopped by the lock, Back at the top on Android 12+ only hid Vault. Two independent reviews. Findings, decisions and
   test results: `research/CLEAN_CLOSE_2026-12-27.md`. New end-to-end test with the real APKs and VLC: `tools/clean_close/e2e.py`.
 
-- 1.3.0 (Tj, 2026-12-28: "the goal is for selected folders only to have their own password and strong encryption, but no compression ... The rest
+- 1.3.0 (released 2026-12-29, versionCode 74, CN=Vault: https://github.com/tjshea90/Vault/releases/tag/v1.3.0; Tj, 2026-12-28: "the goal is for selected folders only to have their own password and strong encryption, but no compression ... The rest
   of the files and folders outside these encrypted ones should behave normally as they already do with no changes"): encrypted folders. AES-256
   over every byte and every name, a password per folder (scrypt), Google Tink's streaming format, so films seek. Encrypt an existing folder, make a
   new one, lock, change the password, turn it off; every step can be cut off and goes on later. Other apps never see such a folder; the computer

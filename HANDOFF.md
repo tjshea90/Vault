@@ -3,9 +3,9 @@
 The entry point for a Claude session or account with no context. Rule: `CLAUDE.md`, "Cut-off handoff rule".
 Keep this file true at every push; `CHECKPOINT.md` keeps the full list of what is done and released.
 
-## NOW IN PROGRESS: encrypted folders with their own passwords (started 2026-12-28)
-Work branch `claude/vault-encrypted-folders` (from `main` at 01f9e2f, = released 1.2.0). Design, findings, reviews, test results and the exact next step:
-`research/ENCRYPTED_FOLDERS_2026-12-28.md` (read its section "Steps" first).
+## Last job: encrypted folders with their own passwords, released as v1.3.0 (2026-12-29)
+Work branch `claude/vault-encrypted-folders`, merged into `main` (0bccd75). Design, format, limits, reviews, test results and speeds:
+`research/ENCRYPTED_FOLDERS_2026-12-28.md`.
 
 Tj's order (2026-12-28, shortened): folders they pick get their own password (several may share one) and "strong rar-type file encryption which is
 essentially unrecoverable without the password", file names included, "encrypted, not compressed"; files in them "still open and behave like regular files
@@ -18,16 +18,14 @@ password, two folders open at once all worked out; (E) the PC recovery tool rest
 before the first folder is encrypted, that a forgotten password can't be reset and a short one can be guessed. Everything outside encrypted folders stays
 byte for byte and in behaviour as in 1.2.0. Before the release: prove that, measure the speed, test on Android 10 and a new Android, a fresh review.
 
-**State (keep this true):** done: design and its review; storage code (`core/BoxFormat.kt`, `Boxes.kt`, `Scrypt.kt`, changes in `Vault.kt`) with 68 JVM
-tests; PC recovery tool; screens (`EncryptedFolders.kt`, changes in `MainActivity`, `VaultProvider`, `Transfers`, `Thumbs`, `ViewerActivity`,
-`VaultApp`); device tests (`EncryptedFoldersTest`), end-to-end part `boxes`; two fresh reviews of the finished change, their points fixed (`BoxReviewTest`); README,
-CLAUDE.md, CHECKPOINT; end-to-end tests on Android 10 and 16 clean; a third look at the fixes, its four points fixed (commit 7a0ceb9: JVM tests and type check pass).
-**Builds:** GitHub started none from 2026-12-29, 01:44Z (free minutes for private repos used up). Tj made the repo public at 03:11Z and said "Build it now";
-builds start again and cost nothing while it is public. Run 52439163729 (03:14Z) is the device test of the final code.
-**Exact next steps:** 1. `gh api -X POST repos/tjshea90/Vault/actions/workflows/build.yml/dispatches -f ref=claude/vault-encrypted-folders` and wait: device tests must pass on the last commit (started: run 52439163729). 2. Merge the work branch into `main` with `[skip ci]` in the merge commit. 3. Release 1.3.0 ("How to resume", step 4; another 15 minutes). 4. Check the APK: signed CN=Vault,
-versionCode above 65. 5. Set this file to "released", report to Tj.
+- **Done:** all of it. Three fresh reviews (the design before the code, the finished change, the fixes). Final code: 142 JVM tests, 58 device tests on Android 10, all end-to-end
+  parts on Android 10 and 16 (update from 1.2.0, 6 kills while encrypting, everything out again byte for byte).
+- **Not tested:** Tj's own tablet, phone and vault; an SD card; players other than VLC; how long the password step takes on the MT8168 (guess: 2 to 3 s).
+- **Open, Tj's:** a copy of the important files elsewhere first; install 1.3.0 over 1.2.0; try a folder with unimportant files; make the repo private again (see CLAUDE.md, "The repo is public since").
+- **Builds:** free while the repo is public. As a private one it shares about 2,000 free minutes a month with Tj's other private repos; December's ran out on 2026-12-29 (UTC). One release costs about 20, all
+  end-to-end parts on both Androids 150 to 250.
 
-## Last job: "clean when closed" and default apps, released as v1.2.0 (2026-12-28)
+## The job before: "clean when closed" and default apps, released as v1.2.0 (2026-12-28)
 Work branch `claude/vault-clean-close-default-apps`, merged into `main`. Traces, decisions, reviews and all test results:
 `research/CLEAN_CLOSE_2026-12-27.md`.
 
@@ -36,19 +34,19 @@ Tj's request, word for word (2026-12-27, 23:20Z):
 
 - **Done:** all of it. Tested on emulators with Android 10 and 16: JVM, device and end-to-end tests with the real APKs and VLC.
 - **Not tested:** Tj's own tablet, phone and vault; other players than VLC; an SD card.
-- **Open, Tj's:** install 1.2.0 over 1.1.1 and choose VLC under Settings > Default apps > Videos.
+- **Open, Tj's:** choose VLC under Settings > Default apps > Videos.
 - **To repeat the end-to-end test:** by hand, best one part at a time (all eight jobs cost 150 to 250 build minutes):
   `gh api -X POST repos/tjshea90/Vault/actions/workflows/clean-close.yml/dispatches -f ref=BRANCH -f 'inputs[parts]=["boxes"]' -f 'inputs[apis]=[29]'`; results and
   small pictures are in the job logs. The emulators are slow and can drop keys and swipes: look at the picture before you judge a failure.
 - Never put a real file name, PIN, code or key of Tj's vault in this repo.
 
-## Where things stand (2026-12-28)
-- **Done:** the app is released; the newest release is v1.2.0 (signed CN=Vault),
-  https://github.com/tjshea90/Vault/releases/tag/v1.2.0. Version history: `CHECKPOINT.md`.
+## Where things stand (2026-12-29)
+- **Done:** the app is released; the newest release is v1.3.0 (signed CN=Vault),
+  https://github.com/tjshea90/Vault/releases/tag/v1.3.0. Version history: `CHECKPOINT.md`.
 - **Speed profile (Tj asked 2026-12-22 for all his apps):** measured on an Android 10 emulator, 12 runs each, not compiled
   against compiled whole: start 707 / 700 ms, scrolling 90 / 91 ms of processor time: no difference, so nothing was built.
   How it is done where it helps: `tools/SpeedProfile.java` and `SpeedUp` in tjshea90/Portfolio.
-- **In progress:** encrypted folders, see the top of this file.
+- **In progress:** nothing.
 - **Files touched by the last change:** see `git log -1 --stat`.
 
 ## How to resume
