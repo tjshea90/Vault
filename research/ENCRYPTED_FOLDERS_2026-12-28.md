@@ -199,6 +199,12 @@ Core, on a computer (JVM), 2026-12-28. Run them: `cd tools/localcheck && gradle 
 On an emulator with Android 10 (x86, 2 GB, 96 MB for an app), real `EncryptedFoldersTest` (11), `SafStoreTest` (storage framework, 6) and all older device tests pass, 2026-12-29.
 Speed there (a fast computer; the tablet is slower, its own numbers stand in Vault under Settings > About): password step 0.22 s; opening a folder with 310 files 0.27 s;
 in and checked 120 to 144 MB/s (normal 293 to 298); out 351 to 383 MB/s (normal 867 to 900); a jump in a big file 0.13 ms. Memory of the password step: 32 MB for its duration.
+End to end with the real APKs (`tools/clean_close/e2e.py`, part `boxes`: a vault of 1.2.0 with 240 files, updated; 61 papers and a film encrypted), 2026-12-29:
+Android 16: the update changed no stored byte; Vault killed 6 times in the middle of encrypting, every file outside the same each time, all 301 files back byte for byte with the PC tool; without the password it
+names the folder and restores the other 240; no name or content of the folder in the raw vault folder nor anywhere else on the device after the lock (files, databases, logs, recent apps, permissions); the film
+plays in VLC. Outside encrypted folders, 1.2.0 / this version / this version with a locked folder in the vault: start 1983 / 1766 / 1725 ms, open 3.40 / 3.27 / 3.29 s, Vault's processor time
+6080 / 6100 / 6080 ms, memory 42 / 46 / 46 MB (single values 27 to 54 in each), 20 s in the background 0 / 0 / 0 ms. Android 10: 857 / 835 ms, 0.59 / 0.55 s, 9320 / 8950 ms, 40 / 41 MB, 10 / 0 ms.
+Found there: 77 MB right after a password, because Android had not taken the password step's 32 MB back; now Vault gives them back at once.
 The plain Android 10 emulator gives an app 16 MB, less than Android 10 allows on a tablet (48 to 96): the password step fails there with "Not enough memory"; CI sets 96 (`tools/emulator_heap.sh`).
 Found by them and fixed: a delete that failed half-way still listed deleted files; a record or folder counted before its name was surely on the disk; an
 encrypted file whose first block is destroyed was not recognised; a file or folder finished while its folder was being locked could have been listed.
