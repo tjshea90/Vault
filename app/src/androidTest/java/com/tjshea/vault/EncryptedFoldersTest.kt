@@ -207,9 +207,11 @@ class EncryptedFoldersTest {
         inst.runOnMainSync { m.encrypted.lock(box) }
         assertEquals("Private | Encrypted, locked", rows().single { it.startsWith("Private") })
         // A tap asks for the password; a wrong one says so and the window stays.
-        tap("Private"); d = dialog("\"Private\" is encrypted")
+        tap("Private"); tap("Private"); d = dialog("\"Private\" is encrypted")
+        assertEquals("tapped twice: one window", 1, dialogs().size)
         type(d, "not the password"); press(d); dialog("That is not its password")
         assertFalse(box.isOpen)
+        inst.runOnMainSync { assertEquals("a wrong password is typed anew, not added to", 0, views(d.window!!.decorView).filterIsInstance<EditText>().single().length()) }
         type(d, pw); press(d); gone(d)
         waitFor("the folder's list") { (m.findViewById<GridView>(R.id.grid).adapter.count) == 13 }
         assertTrue(rows().any { it.startsWith("$mark 1.jpg") })
@@ -393,6 +395,10 @@ class EncryptedFoldersTest {
         inst.removeMonitor(mon)
         val x = a.intent.extras!!
         for (k in x.keySet()) { @Suppress("DEPRECATION") val o = x.get(k); assertFalse("$k: $o", mark in "$o") }
+        // A picture that is not in it, opened from a search that found files in it too.
+        val y = ViewerActivity.intent(ctx, "Open things/picture.jpg", listOf("Open things/picture.jpg", "Private/$mark 3.jpg")).extras!!
+        for (k in y.keySet()) { @Suppress("DEPRECATION") val o = y.get(k); assertFalse(k, mark in if (o is Array<*>) o.joinToString() else "$o") }
+        assertTrue(ViewerActivity.intent(ctx, "Open things/picture.jpg", listOf("Open things/picture.jpg")).extras!!.keySet().size > 1)
         waitFor("the title") { texts(a.window.decorView).any { "$mark 3.jpg" in it } }
         val s = android.os.Bundle()
         inst.runOnMainSync { inst.callActivityOnSaveInstanceState(a, s) }
@@ -464,7 +470,10 @@ class EncryptedFoldersTest {
             inst.runOnMainSync { back.invoke(m, 14, Activity.RESULT_OK, Intent().putStringArrayListExtra(ImportActivity.EXTRA_PATHS, arrayListOf(f.path)).putExtra(ImportActivity.EXTRA_MOVE, false)) }
             val d = dialog("What you picked goes into this folder.")
             if (again) { press(d, AlertDialog.BUTTON_NEGATIVE); gone(d); settle(); break }
-            type(d, pw); press(d); gone(d); settle()
+            // The keyboard's "Done", pressed twice: it is still added once.
+            type(d, pw)
+            inst.runOnMainSync { views(d.window!!.decorView).filterIsInstance<EditText>().single().run { repeat(2) { onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_DONE) } } }
+            gone(d); settle()
             waitFor("the file") { v.entry("Private/$mark deep/box-pick.bin") != null }
         }
         assertEquals("nowhere else", 1, v.also { it.boxes.open(b, c(pw)) }.descendants("").count { it.name == "box-pick.bin" })
