@@ -214,7 +214,9 @@ One earlier run on Android 10 stopped without a word at the film until its 45 mi
 `use` on Android 16 passed on 2026-12-28 with the code of 2b4b41d; two later runs broke off while the OLD version was used, because the emulator's own System UI hung.
 **Final code (d982cfc, app code = 7a0ceb9; 2026-12-29, runs 52439163729 and 52439835937):** all 58 device tests on Android 10 pass. End to end: `boxes`, `use`, `kill`, `vlc` on Android 10 and `use`, `kill` on Android 16 clean.
 `boxes` 29: 6 kills, all 301 files back; outside: start 471 (1.2.0) / 468 (nothing encrypted) / 428 ms (with a locked encrypted folder), open 0.41 / 0.73 / 0.40 s, memory 41 / 45 MB, background 10 / 10 / 10 ms in 20 s; an encrypted folder open 36 MB.
-`vlc` 36 failed one check ("the video plays" within 12 s of VLC's very first start; it played 22 s later and in all 6 later rounds): REPEATVLC
+`vlc` 36 (twice) and `boxes` 36 failed one and the same check, everything else in them passed (6 kills, all 301 files back; start 652 / 656 ms, memory 51 / 41 MB): VLC's **very first** start on the Android 16 emulator was still loading (its spinning
+cone in the picture) when the test stopped waiting, and played seconds later and in all 6 later rounds. Not the app: the code that opens and serves files is the same as in the runs that passed the evening before, and there it had also been a matter of one
+or two seconds (from the choice of VLC to playing: up to 39 s then, over 39 and 41 s now). The test now waits up to 60 s and says how long it took.
 Found there: 77 MB right after a password, because Android had not taken the password step's 32 MB back; now Vault gives them back at once.
 The plain Android 10 emulator gives an app 16 MB, less than Android 10 allows on a tablet (48 to 96): the password step fails there with "Not enough memory"; CI sets 96 (`tools/emulator_heap.sh`).
 Found by them and fixed: a delete that failed half-way still listed deleted files; a record or folder counted before its name was surely on the disk; an
