@@ -379,6 +379,15 @@ def leave(most=8):
     return -1
 
 
+def screen_off(most=12):
+    """The screen turned off; Android tells Vault a moment later (the Android 16 emulator takes seconds for it)."""
+    t = time.time(); sh("input keyevent 223")
+    while roots() != 0 and time.time() - t < most: time.sleep(0.2)
+    ok = roots() == 0
+    say(f"      locked {time.time() - t:.1f} s after the screen was turned off" if ok else f"      not locked {most} s after the screen was turned off")
+    return ok
+
+
 def cards():
     """The apps of the tasks Android remembers, newest first."""
     return [m for m in re.findall(r"\* Recent #\d+: .*? A=(?:\d+:)?([\w.]+)", sh("dumpsys activity recents")) if "launcher" not in m]
@@ -682,8 +691,7 @@ def vlc():
     sh("input keyevent 3"); time.sleep(1); sh("input keyevent 187"); time.sleep(2); shot("recents-after-vlc")
     say(f"recents cards: {[n.desc or n.text for n in ui() if (n.desc or n.text)][:12]}")
     sh("input keyevent 3"); time.sleep(1)
-    sh("input keyevent 223"); time.sleep(1.5)
-    check(roots() == 0, "the screen turned off locks it")
+    check(screen_off(), "the screen turned off locks it")
     sh("input keyevent 224"); sh("input keyevent 82"); sh("wm dismiss-keyguard"); time.sleep(1)
 
     say("--- VLC was open already when a video is opened from Vault ")
@@ -793,6 +801,7 @@ def killed():
 # ------------------------------------------------------------ encrypted folders
 
 BOX = "quokkaletter"  # in the names and contents of what goes into the encrypted folder, and nowhere else
+FILM = f"{BOX} 00 film.mp4"  # first in the list, so that it is on every screen
 PASSWORD = "four.random.words.here"
 
 
@@ -803,7 +812,7 @@ def make_box_files(d):
     os.makedirs(f"{p}/{BOX} deep/{BOX} deeper", exist_ok=True)
     def w(n, b):
         with open(f"{p}/{n}", "wb") as f: f.write(b)
-    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=90", "-f", "lavfi", "-i", "sine=frequency=300:duration=90", "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "6M", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", f"{p}/{BOX} film.mp4"], check=True)
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=90", "-f", "lavfi", "-i", "sine=frequency=300:duration=90", "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "6M", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", f"{p}/{FILM}"], check=True)
     for i in range(12):
         subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"color=c=0x{rnd.randrange(1 << 24):06x}:size=2000x1500:duration=1", "-vf", "noise=alls=20:allf=t", "-frames:v", "1", f"{p}/{BOX} {i:02d}.jpg"], check=True)
     w(f"{BOX} notes.txt", (f"{BOX} text line\n" * 300).encode())
@@ -828,7 +837,21 @@ def give_password(button, *words):
     tap_node(n)
 
 
-def running(): return find(r"^(Encrypting|Turning encryption off)")
+def half_written():
+    """The names of copies the vault is writing right now, or was writing when it was killed."""
+    return set(sh(f"ls -A {VAULT}/.data | grep '^.t-'").split())
+
+
+def kill_while_writing(known, wait_s):
+    """Kills Vault from the device itself, [wait_s] after it began to write a file that is not in [known]. (The screen can't be asked: the progress window never rests.)"""
+    new = f"find {VAULT}/.data -name '.t-*' -size +8k" + "".join(f" ! -name '{n}'" for n in known)
+    return subprocess.Popen(["adb", "shell", f"i=0; while [ -z \"$({new} 2>/dev/null)\" ] && [ $i -lt 6000 ]; do i=$((i+1)); sleep 0.02; done; sleep {wait_s:.2f}; [ $i -lt 6000 ] && kill -9 $(pidof {PKG}) && echo killed"], stdout=subprocess.PIPE, text=True)
+
+
+def written(known, most=300):
+    """Waits until nothing new was being written for a while."""
+    end = time.time() + most; quiet = 0
+    while time.time() < end and quiet < 5: quiet = 0 if half_written() - known else quiet + 1; time.sleep(1)
 
 
 def raw_marks(what):
@@ -860,13 +883,13 @@ def boxes():
     say("--- the folder is encrypted, and Vault is killed again and again in the middle of it")
     up_to("Papers"); long_press(find("^Papers$")); time.sleep(1); menu("Encrypt with a password…"); time.sleep(1)
     shot("before-the-first"); tap("(?i)^go on$"); time.sleep(1)
-    give_password("encrypt", PASSWORD, PASSWORD)
     rnd = random.Random(5)
-    t = time.time()
-    while time.time() - t < 60 and not running(): time.sleep(0.2)
-    shot("encrypting"); say(f"      the work was seen {time.time() - t:.1f} s after the button")
-    sh(f"kill -9 $(pidof {PKG})"); time.sleep(1.2)
-    kills = 1
+    known = half_written()
+    killer = kill_while_writing(known, 0.3)
+    give_password("encrypt", PASSWORD, PASSWORD)
+    hit = "killed" in killer.communicate(timeout=300)[0]; time.sleep(1.2)
+    say(f"      killed while the first files are encrypted: {hit}")
+    kills = int(hit)
     for i in range(6):
         now = stored()
         if not check(all(now.get(p) == h for p, h in outside.items()), f"kill {i}: every file outside is the same"): break
@@ -875,23 +898,20 @@ def boxes():
         row = [n.text for n in ui() if "ncrypted" in n.text or "Not finished" in n.text]
         say(f"      after the kill: {row}")
         tap("^Papers$")
-        # The next kill comes from the device itself, a moment after the first file is being written again.
-        # What the last kill left there does not count.
-        left = "".join(f" | grep -v {f}" for f in sh(f"ls -A {VAULT}/.data").split() if f.startswith(".t-"))
-        killer = None if i == 5 else subprocess.Popen(["adb", "shell", f"i=0; while ! ls -A {VAULT}/.data | grep '^.t-'{left} | grep -q . && [ $i -lt 5000 ]; do i=$((i+1)); sleep 0.02; done; sleep {rnd.uniform(0, 0.5):.2f}; [ $i -lt 5000 ] && kill -9 $(pidof {PKG}) && echo killed"], stdout=subprocess.PIPE, text=True)
+        known = half_written()  # what the last kill left there does not count
+        killer = None if i == 5 else kill_while_writing(known, rnd.uniform(0, 0.4))
         give_password("open", PASSWORD)
         if not killer: break
         hit = "killed" in killer.communicate(timeout=300)[0]; time.sleep(1.2)
         say(f"      killed again: {hit}")
         if not hit: break  # it was finished before
         kills += 1
-    end = time.time() + 300
-    while time.time() < end and running(): time.sleep(1)
+    written(known)
     check(kills >= 2, f"killed {kills} times while it was encrypting")
     n = wait("(?i)^ok$", 2)
     if n: shot("report"); say(f"      it said: {[x.text for x in ui() if x.text][:8]}"); tap_node(n)
     time.sleep(1)
-    check(find(f"^{BOX} film.mp4$") is not None, "the folder is open and shows its files")
+    check(find(f"^{FILM}$") is not None, "the folder is open and shows its files")
     shot("open-folder")
     sh("input keyevent 4"); time.sleep(1)
     row = [n.text for n in ui() if "ncrypted" in n.text or "Not finished" in n.text]
@@ -903,13 +923,13 @@ def boxes():
     say("--- a film from it in VLC, and then the lock")
     menu("Settings"); tap("^Default apps$"); time.sleep(1.5); tap("^Videos$"); time.sleep(1.5); tap("^VLC$"); time.sleep(1.5); tap("(?i)^done$")
     go("Papers"); time.sleep(4); shot("papers")
-    tap(f"^{BOX} film.mp4$"); time.sleep(5); got_it(); no_tips()
+    tap(f"^{FILM}$"); time.sleep(5); got_it(); no_tips()
     end = time.time() + 15
     while time.time() < end and not playing()[0]: time.sleep(0.5)
     a = playing(); time.sleep(10); b = playing(); shot("film-from-an-encrypted-folder")
     check(a[0] and b[0] and "org.videolan.vlc" in top(), f"VLC plays it on and on {a} {b}")
     sh("input keyevent 3"); time.sleep(1); start(); time.sleep(1.5); leave()
-    sh("input keyevent 223"); time.sleep(1.5); check(roots() == 0, "the screen turned off locks it")
+    check(screen_off(), "the screen turned off locks it")
     sh("input keyevent 224; input keyevent 82; wm dismiss-keyguard"); time.sleep(1)
     sh("am force-stop org.videolan.vlc")
     keep, MARK = MARK, BOX
@@ -924,7 +944,7 @@ def boxes():
     tap("^Papers$"); give_password("open", "not.the.password")
     check(wait("not its password", 40) is not None, "a wrong password is refused")
     give_password("open", PASSWORD); t = time.time()
-    check(wait(f"^{BOX} film.mp4$", 40) is not None, f"the right one opens it (seen {time.time() - t:.1f} s after the button; reading the screen takes most of a second itself)")
+    check(wait(f"^{FILM}$", 40) is not None, f"the right one opens it (seen {time.time() - t:.1f} s after the button; reading the screen takes most of a second itself)")
     m = re.search(r"TOTAL(?: PSS)?:?\s+(\d+)", sh(f"dumpsys meminfo {PKG}")); mem = int(m.group(1)) // 1024 if m else -1
     c = cpu(); time.sleep(20); line = f"an encrypted folder open: memory {mem} MB, processor time in 20 s of doing nothing {(cpu() - c) * 10} ms"
     say(line); notes.append(line)

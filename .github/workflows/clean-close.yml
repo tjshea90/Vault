@@ -72,11 +72,12 @@ jobs:
           target: ${{ matrix.target }}
           profile: ${{ matrix.profile }}
           ram-size: ${{ matrix.api == 29 && '2048M' || '4096M' }}
-          heap-size: ${{ matrix.api == 29 && '96M' || '' }} # see build.yml
           disk-size: 4500M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: python3 tools/clean_close/e2e.py work/${{ matrix.part == 'boxes' && 'old120' || 'old' }}.apk work/new.apk work/vlc.apk work ${{ matrix.part }}
+          script: |
+            ${{ matrix.api == 29 && 'bash tools/emulator_heap.sh' || 'echo "Android 16 has a real limit of its own"' }}
+            python3 tools/clean_close/e2e.py work/${{ matrix.part == 'boxes' && 'old120' || 'old' }}.apk work/new.apk work/vlc.apk work ${{ matrix.part }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
