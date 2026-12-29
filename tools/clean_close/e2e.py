@@ -676,9 +676,9 @@ def vlc():
     time.sleep(5); got_it(); no_tips()
     t = top(); shot("vlc-playing-1")
     check("org.videolan.vlc" in t, f"a tap on a video opens VLC (in front: {t})")
-    end = time.time() + 12
-    while time.time() < end and not playing()[0]: time.sleep(0.5)
-    if not check(playing()[0], f"the video plays {playing()}"): say(sh("dumpsys media_session | grep -iE 'vlc|state=' | head -12"))
+    t0 = time.time()   # VLC's very first start can take 30 s on a busy emulator (its spinning cone)
+    while time.time() - t0 < 60 and not playing()[0]: time.sleep(0.5)
+    if not check(playing()[0], f"the video plays {playing()}, {time.time() - t0:.0f} s after VLC's first screens"): say(sh("dumpsys media_session | grep -iE 'vlc|state=' | head -12"))
     time.sleep(20)
     check(roots() == 1 and "org.videolan.vlc" in top() and playing()[0], f"it goes on playing while Vault is in the background {playing()}")
 
@@ -944,8 +944,9 @@ def boxes():
     say("      VLC is chosen for videos")
     go("Papers"); time.sleep(4); shot("papers")
     tap(f"^{FILM}$"); say("      the film is tapped"); time.sleep(5); got_it(); no_tips(); say("      its first screens are closed")
-    end = time.time() + 15
-    while time.time() < end and not playing()[0]: time.sleep(0.5)
+    t0 = time.time()
+    while time.time() - t0 < 60 and not playing()[0]: time.sleep(0.5)
+    say(f"      it plays {time.time() - t0:.0f} s after that")
     a = playing(); time.sleep(10); b = playing(); shot("film-from-an-encrypted-folder")
     check(a[0] and b[0] and "org.videolan.vlc" in top(), f"VLC plays it on and on {a} {b}")
     sh("input keyevent 3"); time.sleep(1); start(); time.sleep(1.5); leave()
