@@ -1002,7 +1002,7 @@ def first_starts(label, n=5):
         time.sleep(5); got_it(); no_tips()
         while time.time() - t0 < 150 and not playing()[0]: time.sleep(0.3)
         took.append(round(time.time() - t0) if playing()[0] else 999)
-        sh("input keyevent 3"); time.sleep(1); sh("am force-stop org.videolan.vlc"); leave()
+        sh("input keyevent 3"); time.sleep(1); sh(f"am force-stop org.videolan.vlc; am force-stop {PKG}")   # (it rightly stays open while another app has its file)
     notes.append(f"{label}: a film plays in a VLC that starts for the very first time after {sorted(took)[n // 2]} s {took}"); say(notes[-1])
 
 
