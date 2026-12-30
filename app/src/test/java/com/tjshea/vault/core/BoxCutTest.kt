@@ -61,11 +61,11 @@ abstract class BoxCutBase {
     /**
      * [act] is the operation under test. [go] goes on with it after a cut, on a vault opened again with every folder open.
      * [end]: the paths there must be at the end (default: as before). [gone]: files that [act] deletes: they may be there or not.
-     * [added]: files that it brings in.
+     * [added]: files that it brings in. [replaced]: files whose content it replaces: the old or the new one must be there.
      */
     protected fun cutEverywhere(
         what: String, act: (Vault) -> Unit, go: (Vault) -> Unit = {}, end: Map<String, ByteArray>? = files, gone: Set<String> = emptySet(),
-        added: Map<String, ByteArray> = emptyMap(), boxesAtEnd: Set<String>? = null, start: MemDisk = base,
+        added: Map<String, ByteArray> = emptyMap(), replaced: Map<String, ByteArray> = emptyMap(), boxesAtEnd: Set<String>? = null, start: MemDisk = base,
     ) {
         fun open(disk: MemDisk): Pair<CutStore, Vault> { val s = CutStore(disk); return s to Vault.openWithKeys(s, keys).also { it.unlock() } }
         // Once without a fault: how many steps it takes, and that it does what it should.
@@ -82,8 +82,9 @@ abstract class BoxCutBase {
         fun nothingLost(v: Vault, at: String): Boolean {
             val now = try { v.filesNow() } catch (t: Throwable) { problems.add("$at: a file cannot be read: $t"); return false }
             var ok = true
-            for ((p, c) in files) if (p !in gone && now.none { (q, d) -> same(c, d) && (c.isNotEmpty() || q.substringAfterLast('/').startsWith("none")) }) { problems.add("$at: LOST $p; there are ${now.keys}"); ok = false }
-            for ((q, d) in now) if ((files.values + added.values).none { same(it, d) }) { problems.add("$at: wrong bytes in $q (${d.size})"); ok = false }
+            for ((p, c) in replaced) if (now.values.none { same(it, c) || same(it, files.getValue(p)) }) { problems.add("$at: LOST $p, the old version and the new; there are ${now.keys}"); ok = false }
+            for ((p, c) in files) if (p !in gone && p !in replaced && now.none { (q, d) -> same(c, d) && (c.isNotEmpty() || q.substringAfterLast('/').startsWith("none")) }) { problems.add("$at: LOST $p; there are ${now.keys}"); ok = false }
+            for ((q, d) in now) if ((files.values + added.values + replaced.values).none { same(it, d) }) { problems.add("$at: wrong bytes in $q (${d.size})"); ok = false }
             val dirs = v.descendants("").filter { it.isDir }.map { it.name }
             for (f in folders) if (f.substringAfterLast('/') !in dirs) { problems.add("$at: LOST the folder $f; there are $dirs"); ok = false }
             if (v.unreadable > 0 || v.boxes.orphans > 0 || v.boxes.list().any { it.unreadable > 0 }) { problems.add("$at: unreadable ${v.unreadable}, orphans ${v.boxes.orphans}, in folders ${v.boxes.list().map { it.path to it.unreadable }}"); ok = false }

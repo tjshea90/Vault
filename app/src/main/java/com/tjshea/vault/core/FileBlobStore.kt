@@ -109,24 +109,6 @@ class FileBlobStore(val dir: File) : BlobStore {
         return PathFile(RandomAccessFile(f, mode))
     }
 
-    /** Positional reads and writes (safe from several threads at once, as a player and a picture loader read). */
-    private class PathFile(private val raf: RandomAccessFile) : RandomFile {
-        private val ch = raf.channel
-        override val length: Long get() = ch.size()
-        override fun read(pos: Long, buf: ByteArray, off: Int, len: Int): Int {
-            if (len == 0) return 0
-            return ch.read(ByteBuffer.wrap(buf, off, len), pos)
-        }
-        override fun write(pos: Long, buf: ByteArray, off: Int, len: Int) {
-            val bb = ByteBuffer.wrap(buf, off, len)
-            var p = pos
-            while (bb.hasRemaining()) p += ch.write(bb, p)
-        }
-        override fun sync() = ch.force(true)
-        override fun truncate(size: Long) { ch.truncate(size) }
-        override fun close() = raf.close()
-    }
-
     override fun delete(name: String): Boolean = fileOf(name).delete()
 
     override fun readKeyFile(): ByteArray? = File(dir, KeyFile.NAME).takeIf { it.isFile }?.readBytes()
@@ -204,4 +186,22 @@ class FileBlobStore(val dir: File) : BlobStore {
     }
 
     override fun returnToInbox(name: String, rel: String): Boolean = moveOutFile(name, inboxFile(rel).path)
+}
+
+/** Positional reads and writes (safe from several threads at once, as a player and a picture loader read). */
+class PathFile(private val raf: RandomAccessFile) : RandomFile {
+    private val ch = raf.channel
+    override val length: Long get() = ch.size()
+    override fun read(pos: Long, buf: ByteArray, off: Int, len: Int): Int {
+        if (len == 0) return 0
+        return ch.read(ByteBuffer.wrap(buf, off, len), pos)
+    }
+    override fun write(pos: Long, buf: ByteArray, off: Int, len: Int) {
+        val bb = ByteBuffer.wrap(buf, off, len)
+        var p = pos
+        while (bb.hasRemaining()) p += ch.write(bb, p)
+    }
+    override fun sync() = ch.force(true)
+    override fun truncate(size: Long) { ch.truncate(size) }
+    override fun close() = raf.close()
 }

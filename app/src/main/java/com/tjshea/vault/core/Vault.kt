@@ -264,6 +264,12 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
             return true
         }
 
+        /** What an unfinished save of the file [name] is called. */
+        fun unfinishedName(name: String): String {
+            val dot = name.lastIndexOf('.')
+            return if (dot > 0) "${name.substring(0, dot)} (unfinished save)${name.substring(dot)}" else "$name (unfinished save)"
+        }
+
         fun sanitizeName(raw: String): String {
             val cleaned = raw.map { c -> if (c == '/' || c == '\\' || c.code < 32 || c == '\u007f') '_' else c }.joinToString("").trim()
             // at most 200 characters and 240 UTF-8 bytes, never cutting a character (an emoji) in half.
@@ -622,8 +628,8 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
     }
 
     /**
-     * Replaces the content of the file at [path] (the file-manager access writes this way). The new copy is
-     * written and checked first; only then is the old one removed.
+     * Replaces the content of the file at [path] (a stream from another app that knows no more than the path). The new copy
+     * is written and checked first; only then is the old one removed.
      */
     fun overwrite(
         path: String, input: InputStream, expectedSize: Long, modified: Long,
@@ -631,25 +637,85 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
     ): Entry {
         val old = entry(path) ?: throw IOException("It is gone")
         if (old.isDir) throw IOException("That is a folder")
-        // Only other apps save this way, and they never see an encrypted folder.
-        if (boxes.over(path) != null) throw IOException("A file in an encrypted folder can't be replaced by another app")
-        val free = store.freeSpace()
-        if (free >= 0 && expectedSize >= 0 && free < expectedSize + BlobFooter.SIZE + SPACE_MARGIN) {
-            throw NoSpaceException("Not enough free space for ${old.name}")
+        // Whoever saves by a path never sees an encrypted folder.
+        if (boxes.over(path) != null) throw IOException("A file in an encrypted folder can't be replaced by its path")
+        return replace(old, input, expectedSize, modified, progress, cancelled)
+    }
+
+    /**
+     * What a save from another app belongs to: the stored file it was opened from ([blob]), where that was, and how it looked.
+     * [box]: the encrypted folder it is in; a save meant for that never goes anywhere else.
+     */
+    class Origin(val blob: String, val path: String, val size: Long, val modified: Long, val box: Box? = null)
+
+    /**
+     * The file [o] stands for, wherever it is now. When its stored file is gone, the one at its old path counts only if it is the
+     * very same content stored anew (by the upkeep, or because its folder was encrypted): never another file that got its name.
+     */
+    fun find(o: Origin): Entry? = synchronized(lock) {
+        byPath.values.firstOrNull { it.blob == o.blob && !it.isDir }
+            ?: byPath[o.path]?.takeIf { !it.isDir && it.blob != null && it.size == o.size && it.modified == o.modified }
+    }
+
+    /**
+     * Stores what another app saved into the file [o], all [size] bytes of [input]: the new version is written, synced and
+     * read back before the old one goes. A file that was deleted or moved out meanwhile comes back where it was.
+     */
+    fun save(o: Origin, input: InputStream, size: Long, modified: Long, cancelled: () -> Boolean = { false }): Entry {
+        val old = find(o) ?: return importStream(parentOf(o.path), o.path.substringAfterLast('/'), input, size, modified, {}, cancelled, o.box)
+        return replace(old, input, size, modified, {}, cancelled)
+    }
+
+    private fun replace(old: Entry, input: InputStream, size: Long, modified: Long, progress: (Int) -> Unit, cancelled: () -> Boolean): Entry {
+        // In an encrypted folder the new version is encrypted too, also when the old one was not yet.
+        val box = old.box ?: boxes.over(old.path)?.takeIf { !it.turningOff }
+        if (box == null) {
+            needRoom(maxOf(0, size), old.name)
+            return swapIn(old, storeSurely { writeBlob(old.path, input, size, modified, progress, cancelled) }, null)
         }
-        val e = writeBlob(path, input, expectedSize, modified, progress, cancelled)
-        val result = synchronized(opLock) {
-            // Moved or renamed meanwhile: the new content goes where the file is now.
+        val k = boxes.take(box)
+        try {
+            return swapIn(old, boxes.write(box, k, old.path, false, input, size, modified, BoxWork({}, progress, cancelled)), k)
+        } finally {
+            k.wipe()
+        }
+    }
+
+    /** The index shows [new] in the place of [old], in one step, and only then the stored file of [old] goes. */
+    private fun swapIn(old: Entry, new: Entry, k: BoxKeys?): Entry {
+        fun drop(e: Entry) { if (e.box != null) boxes.drop(e.box, e.blob!!) else runCatching { store.delete(e.blob!!) } }
+        val now = synchronized(opLock) {
+            // Its encrypted folder was locked in this moment: nothing in it may be changed now. The old version stays.
+            if (new.box?.isOpen == false) { drop(new); throw BoxLockedException() }
+            // Moved or renamed meanwhile: the new content goes where the file is now. Deleted, moved out or stored anew
+            // meanwhile: it is a file of its own, under a free name.
             val cur = synchronized(lock) { byPath.values.firstOrNull { it.blob == old.blob } }
-            var now = e
-            if (cur != null && cur.path != e.path) now = runCatching { repoint(e, cur.path) }.getOrDefault(e)
-            if (cur != null) synchronized(lock) { byPath.remove(cur.path) }
-            old.blob?.let { runCatching { store.delete(it) } }
-            put(now)
-            now
+            var free: String? = null
+            try {
+                val to = cur?.path ?: reservePath(new.parent, new.name).also { free = it }
+                val e = if (to == new.path) new else if (new.box != null) boxes.setPath(new.box, k!!, new, to) else repoint(new, to)
+                synchronized(lock) {
+                    if (cur != null) byPath.remove(cur.path)
+                    boxes.place(e)
+                    rebuildLocked()
+                }
+                if (cur != null) drop(cur)
+                e
+            } catch (t: Throwable) {
+                if (synchronized(lock) { byPath.values.none { it.blob == new.blob } }) drop(new)
+                throw t
+            } finally {
+                free?.let { release(it) }
+            }
         }
         changed()
-        return result
+        return now
+    }
+
+    /** What an app that was cut off in the middle of a save had written so far: next to the file [o], which stays as it is. */
+    fun saveBeside(o: Origin, input: InputStream, size: Long, modified: Long, cancelled: () -> Boolean = { false }): Entry {
+        val at = find(o)?.path ?: o.path
+        return importStream(parentOf(at), unfinishedName(at.substringAfterLast('/')), input, size, modified, {}, cancelled, o.box)
     }
 
     internal fun writeBlob(

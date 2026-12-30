@@ -679,7 +679,7 @@ class Boxes internal constructor(private val v: Vault) {
     }
 
     /** Deletes a stored file of [box]; false when it could not be. */
-    private fun drop(box: Box, blob: String): Boolean {
+    internal fun drop(box: Box, blob: String): Boolean {
         val ok = runCatching { v.store.delete(blob) }.getOrDefault(false)
         if (ok) synchronized(v.lock) { box.blobs.remove(blob) }
         return ok
