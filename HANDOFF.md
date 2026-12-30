@@ -3,6 +3,17 @@
 The entry point for a Claude session or account with no context. Rule: `CLAUDE.md`, "Cut-off handoff rule".
 Keep this file true at every push; `CHECKPOINT.md` keeps the full list of what is done and released.
 
+## In progress: open, edit and save files in other apps (for v1.4.0, begun 2026-12-30)
+Work branch `claude/vault-edit-and-save-o0brx1`. Design, decisions, steps and results: `research/EDIT_AND_SAVE_2026-12-30.md`; its list "Steps" says what is
+done and what comes next. Nothing of it is on `main` or released yet.
+
+Tj's order, word for word (2026-12-30): "For vault app, I want to be able to open and edit files then save them just like I can on a regular file manager. This won't with with
+vault currently. Is this possible to build" and, after hearing that the old version stays until the new one is fully saved and checked, and that editors which only save a separate copy still put it outside Vault:
+"Yes, build it".
+
+What must hold: no save, whole, cut off or failed, ever empties or damages a file; the old version goes only after the new one is stored and checked; saving works also after Vault locked
+or was killed meanwhile; no readable copy is left behind; films, music and everything only looked at open exactly as before; no more battery or memory.
+
 ## Last job: encrypted folders with their own passwords, released as v1.3.0 (2026-12-29)
 Work branch `claude/vault-encrypted-folders`, merged into `main` (0bccd75). Design, format, limits, reviews, test results and speeds:
 `research/ENCRYPTED_FOLDERS_2026-12-28.md`.
@@ -46,7 +57,7 @@ Tj's request, word for word (2026-12-27, 23:20Z):
 - **Speed profile (Tj asked 2026-12-22 for all his apps):** measured on an Android 10 emulator, 12 runs each, not compiled
   against compiled whole: start 707 / 700 ms, scrolling 90 / 91 ms of processor time: no difference, so nothing was built.
   How it is done where it helps: `tools/SpeedProfile.java` and `SpeedUp` in tjshea90/Portfolio.
-- **In progress:** nothing.
+- **In progress:** editing in other apps, see the top.
 - **Files touched by the last change:** see `git log -1 --stat`.
 
 ## How to resume
