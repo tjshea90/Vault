@@ -23,24 +23,25 @@ object DefaultApps {
     /**
      * A kind of file with one choice. [types] are the types an app is looked up by, each with an ending of that kind (some
      * apps go by the ending); [own] is true when Vault has a viewer for it. [look] is true for what is only looked at or
-     * listened to: that app's screen is left out of the recent apps (see [intentFor]).
+     * listened to: that app's screen is left out of the recent apps (see [intentFor]). [edit] is true for what the other app may
+     * change and save back; films, music and books stay read only.
      */
-    enum class Group(val label: String, val icon: Int, val own: Boolean, val look: Boolean, vararg val types: Pair<String, String>) {
-        VIDEO("Videos", R.drawable.ic_movie, true, true, "video/*" to "mp4", "video/mp4" to "mp4", "video/x-matroska" to "mkv"),
-        AUDIO("Music and sound", R.drawable.ic_music, true, true, "audio/*" to "mp3", "audio/mpeg" to "mp3"),
-        IMAGE("Pictures", R.drawable.ic_image, true, true, "image/*" to "jpg", "image/jpeg" to "jpg"),
-        PDF("PDF files", R.drawable.ic_doc, true, true, "application/pdf" to "pdf"),
-        TEXT("Text files", R.drawable.ic_doc, true, false, "text/plain" to "txt"),
-        OFFICE("Word, Excel and slides", R.drawable.ic_doc, false, false,
+    enum class Group(val label: String, val icon: Int, val own: Boolean, val look: Boolean, val edit: Boolean, vararg val types: Pair<String, String>) {
+        VIDEO("Videos", R.drawable.ic_movie, true, true, false, "video/*" to "mp4", "video/mp4" to "mp4", "video/x-matroska" to "mkv"),
+        AUDIO("Music and sound", R.drawable.ic_music, true, true, false, "audio/*" to "mp3", "audio/mpeg" to "mp3"),
+        IMAGE("Pictures", R.drawable.ic_image, true, true, true, "image/*" to "jpg", "image/jpeg" to "jpg"),
+        PDF("PDF files", R.drawable.ic_doc, true, true, true, "application/pdf" to "pdf"),
+        TEXT("Text files", R.drawable.ic_doc, true, false, true, "text/plain" to "txt"),
+        OFFICE("Word, Excel and slides", R.drawable.ic_doc, false, false, true,
             "application/msword" to "doc", "application/vnd.openxmlformats-officedocument.wordprocessingml.document" to "docx",
             "application/vnd.ms-excel" to "xls", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" to "xlsx",
             "application/vnd.ms-powerpoint" to "ppt", "application/vnd.openxmlformats-officedocument.presentationml.presentation" to "pptx",
             "application/vnd.oasis.opendocument.text" to "odt", "application/rtf" to "rtf"),
-        BOOK("E-books and comics", R.drawable.ic_doc, false, true, "application/epub+zip" to "epub", "application/x-mobipocket-ebook" to "mobi",
+        BOOK("E-books and comics", R.drawable.ic_doc, false, true, false, "application/epub+zip" to "epub", "application/x-mobipocket-ebook" to "mobi",
             "application/x-cbz" to "cbz", "application/vnd.comicbook+zip" to "cbz", "application/x-cbr" to "cbr", "application/vnd.comicbook-rar" to "cbr"),
-        ARCHIVE("Zip and other archives", R.drawable.ic_archive, false, false, "application/zip" to "zip", "application/x-7z-compressed" to "7z",
+        ARCHIVE("Zip and other archives", R.drawable.ic_archive, false, false, true, "application/zip" to "zip", "application/x-7z-compressed" to "7z",
             "application/rar" to "rar", "application/x-rar-compressed" to "rar"),
-        OTHER("All other files", R.drawable.ic_file, false, false, "application/octet-stream" to "bin"),
+        OTHER("All other files", R.drawable.ic_file, false, false, true, "application/octet-stream" to "bin"),
     }
 
     /** What is kept in the settings for "ask me each time"; an app is kept as its component. */
@@ -99,7 +100,7 @@ object DefaultApps {
     /** Vault's own viewer when it has one for [e], else whatever Android opens it with. */
     private fun usual(a: Activity, e: Entry, siblings: List<String>) {
         if (ViewerActivity.modeOf(e.name) != null) a.startActivity(ViewerActivity.intent(a, e.path, siblings))
-        else intentFor(e, typeOf(e.name))?.let { launch(a, if (groupOf(e.name).look && asks(a, it)) Intent.createChooser(it, "Open with") else it, e) }
+        else intentFor(e, typeOf(e.name))?.let { launch(a, if (groupOf(e.name).look && asks(a, it)) list(e, it) else it, e) }
     }
 
     /**
@@ -113,21 +114,36 @@ object DefaultApps {
 
     /** "Open with": Android's list of the apps that open [e]. */
     fun ask(a: Activity, e: Entry) {
-        intentFor(e, typeOf(e.name))?.let { launch(a, Intent.createChooser(it, "Open with"), e) }
+        intentFor(e, typeOf(e.name))?.let { launch(a, list(e, it), e) }
     }
 
     /**
-     * To open [e] in another app: read only, by an address and a name that say nothing about it, and in a task of its own.
+     * Android's list for [view], with the apps that say they edit such a file beside those that show it. An app with one screen for both
+     * is listed once, with the first of the two: for pictures and PDFs that is the one that edits (it keeps its card, see [intentFor]).
+     */
+    private fun list(e: Entry, view: Intent): Intent {
+        val g = groupOf(e.name)
+        val edit = if (g.edit) intentFor(e, view.type!!, edit = true) else null
+        if (edit == null) return Intent.createChooser(view, "Open with")
+        val (first, second) = if (g.look) edit to view else view to edit
+        return Intent.createChooser(first, "Open with").putExtra(Intent.EXTRA_ALTERNATE_INTENTS, arrayOf(second))
+    }
+
+    /**
+     * To open [e] in another app: by an address and a name that say nothing about it, and in a task of its own. Where the kind of file
+     * allows it, that app may save it back ([Edits]); [edit] asks for its screen to change it.
      * For what is only looked at or listened to, Android leaves that task out of the recent apps, where its picture
      * would show the file; a new task also when that app is open already, else the file would show on that app's own card
-     * (seen with VLC on Android 10). Not for documents and the like: Android closes such a task once Tj goes on to other
-     * apps, and something typed there would be lost with it.
+     * (seen with VLC on Android 10). Not for documents and the like, nor for a screen to change a picture or a PDF: Android closes
+     * such a task once Tj goes on to other apps, and what was typed or drawn there would be lost with it.
      */
-    private fun intentFor(e: Entry, type: String): Intent? {
+    private fun intentFor(e: Entry, type: String, edit: Boolean = false): Intent? {
         val v = VaultApp.app.vault ?: return null
-        return Intent(Intent.ACTION_VIEW).setDataAndType(VaultProvider.addressFor(v, e), type)
+        val g = groupOf(e.name)
+        return Intent(if (edit) Intent.ACTION_EDIT else Intent.ACTION_VIEW).setDataAndType(VaultProvider.addressFor(v, e, g.edit), type)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            .addFlags(if (groupOf(e.name).look) Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or Intent.FLAG_ACTIVITY_MULTIPLE_TASK else 0)
+            .addFlags(if (g.edit) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+            .addFlags(if (g.look && !edit) Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or Intent.FLAG_ACTIVITY_MULTIPLE_TASK else 0)
     }
 
     private fun launch(a: Activity, i: Intent, e: Entry) {
@@ -149,7 +165,8 @@ object DefaultApps {
         val general = g.types[0].first.takeIf { it.endsWith("*") || g == Group.TEXT || g == Group.OTHER }
         val x = Files.knownExt(e.name)
         val type = listOfNotNull(typeOf(e.name), general).firstOrNull { takes(a, c, it, x) } ?: return false
-        val i = intentFor(e, type)?.setComponent(c) ?: return true
+        // The same screen may be the one to edit with: then it is asked for that, and keeps its card in the recent apps.
+        val i = intentFor(e, type, edit = g.edit && g.look && takes(a, c, type, x, Intent.ACTION_EDIT))?.setComponent(c) ?: return true
         VaultApp.app.externalLaunch = true
         return try {
             a.startActivity(i)
@@ -165,11 +182,11 @@ object DefaultApps {
     private class App(val component: String, val name: String, val icon: Drawable?)
 
     /** To look apps up by: an address like the ones [VaultProvider.addressFor] makes, with the ending [ext]. */
-    private fun view(type: String, ext: String) = Intent(Intent.ACTION_VIEW)
+    private fun view(type: String, ext: String, action: String = Intent.ACTION_VIEW) = Intent(action)
         .setDataAndType(Uri.parse("content://${VaultProvider.AUTHORITY}/document/o%3A0" + if (ext.isEmpty()) "" else ".$ext"), type)
 
-    private fun takes(a: Activity, c: ComponentName, type: String, ext: String): Boolean = runCatching {
-        a.packageManager.queryIntentActivities(view(type, ext).setPackage(c.packageName), 0).any { it.activityInfo.name == c.className }
+    private fun takes(a: Activity, c: ComponentName, type: String, ext: String, action: String = Intent.ACTION_VIEW): Boolean = runCatching {
+        a.packageManager.queryIntentActivities(view(type, ext, action).setPackage(c.packageName), 0).any { it.activityInfo.name == c.className }
     }.getOrDefault(false)
 
     private fun installed(a: Activity, choice: String): Boolean = runCatching {

@@ -31,6 +31,7 @@ import java.io.FileNotFoundException
  *    nothing is ever written out unscrambled);
  *  - the system file picker and the Files app show a "Vault" place while it is unlocked, so files can be
  *    saved into it or opened from it in any app. When locked it disappears.
+ *    A file opened to be edited can be saved back, also after Vault was locked (Edits);
  * Document ids are "d:" + the path inside the vault, or, for a file Vault itself opens in another app, "o:" + a code
  * that says nothing about the file ([addressFor]). Encrypted folders are never shown or reached by the first kind, open or
  * not: Android's own Files app writes the names of the folders it showed to a database of its own.
@@ -59,29 +60,35 @@ class VaultProvider : DocumentsProvider() {
         private const val OPENED = "o:"
         /** The files handed out since the vault was opened, by that id. Empty while Vault is locked. */
         private val opened = java.util.concurrent.ConcurrentHashMap<String, Given>()
-        /** Where a handed-out file is, and the encrypted folder it is in. */
-        private class Given(val path: String, val box: Box?)
+        /** Where a handed-out file is, the encrypted folder it is in, and whether the other app may change it. */
+        private class Given(val path: String, val box: Box?, val edit: Boolean)
+
+        private fun codeOf(id: String) = id.removePrefix(OPENED).substringBefore('.')
 
         /**
          * The address another app gets to open [e]. It holds no folder and no name (players and Android itself keep
          * the addresses they were given), only a code made with the vault's key and the ending, so apps still see what
-         * kind of file it is. The same file gets the same code each time, so a player can go on where Tj stopped.
+         * kind of file it is. The same file gets the same code each time, so a player can go on where Tj stopped. [edit]: the
+         * app may change it and save it back.
          */
-        fun addressFor(v: Vault, e: Entry): Uri {
-            // In an encrypted folder the code is made with that folder's own key.
-            val mac = if (e.box != null) v.boxes.openCode(e) else com.tjshea.vault.core.hmac(v.keys.enc, "vault-open:" + (e.blob ?: e.path))
-            val code = com.tjshea.vault.core.bytesToHex(mac).take(24)
+        fun addressFor(v: Vault, e: Entry, edit: Boolean = false): Uri {
+            val code = Edits.saves.codeFor(v, e)
             val ext = Files.knownExt(e.name)
             val id = OPENED + code + if (ext.isEmpty()) "" else ".$ext"
-            opened[id] = Given(e.path, e.box)
+            opened[id] = Given(e.path, e.box, edit || opened[id]?.edit == true)
+            if (edit) Edits.expect(v, code, e)
             return DocumentsContract.buildDocumentUri(AUTHORITY, id)
         }
 
-        /** Ends what [addressFor] gave out (or only that of the folder [box]): at once here; the caller then takes the permissions back with the result. */
+        /**
+         * Ends what [addressFor] gave out (or only that of the folder [box]): at once here; the caller then takes the permissions
+         * back with the result. Not those of files that may be changed: such an app can read nothing while Vault is locked, but it must still
+         * be able to save, or what was typed is lost.
+         */
         fun closeOpened(box: Box? = null): List<Uri> {
-            val ids = opened.filter { box == null || it.value.box === box }.keys.toList()
-            for (i in ids) opened.remove(i)
-            return ids.map { DocumentsContract.buildDocumentUri(AUTHORITY, it) }
+            val ids = opened.filter { box == null || it.value.box === box }
+            for (i in ids.keys) opened.remove(i)
+            return ids.filter { !it.value.edit }.map { DocumentsContract.buildDocumentUri(AUTHORITY, it.key) }
         }
 
         /**
@@ -135,7 +142,12 @@ class VaultProvider : DocumentsProvider() {
 
     /** The file or folder [id] stands for, to look at or read (null: the vault itself). */
     private fun entryOf(v: Vault, id: String): Entry? {
-        if (id.startsWith(OPENED)) return opened[id]?.let { g -> v.entry(g.path)?.takeIf { it.box === g.box } } ?: throw FileNotFoundException("Not open any more")
+        if (id.startsWith(OPENED)) {
+            // A file that may be changed is known by its note, wherever it was moved and after each save; also once Vault was locked and opened again.
+            val o = Edits.saves.origin(v, codeOf(id))
+            val e = if (o != null) v.find(o) else opened[id]?.let { g -> v.entry(g.path)?.takeIf { it.box === g.box } }
+            return e ?: throw FileNotFoundException("Not open any more")
+        }
         val p = plainPath(v, id)
         if (p.isEmpty()) return null
         return v.entry(p) ?: throw FileNotFoundException("Not in the vault")
@@ -187,7 +199,7 @@ class VaultProvider : DocumentsProvider() {
             row.add(Document.COLUMN_MIME_TYPE, Files.mime(e.name))
             row.add(Document.COLUMN_SIZE, e.size)
             row.add(Document.COLUMN_LAST_MODIFIED, e.modified)
-            row.add(Document.COLUMN_FLAGS, 0)
+            row.add(Document.COLUMN_FLAGS, if (mayChange(id)) Document.FLAG_SUPPORTS_WRITE else 0)
             return
         }
         row.add(Document.COLUMN_DOCUMENT_ID, idOf(e.path))
@@ -205,10 +217,29 @@ class VaultProvider : DocumentsProvider() {
         }
     }
 
+    /** True for a file that Vault opened in another app to be changed there. */
+    private fun mayChange(id: String) = id.startsWith(OPENED) && (Edits.saves.has(codeOf(id)) || opened[id]?.edit == true)
+
+    /** Waits until what another app has just saved to [id] is stored: it reads the file, or asks for its size, right after that. */
+    private fun settle(id: String) { if (id.startsWith(OPENED)) Edits.settle(codeOf(id)) else if (Edits.busy()) VaultApp.app.vault?.let { v -> runCatching { entryOf(v, id) }.getOrNull()?.takeIf { !it.isDir }?.let { Edits.settle(Edits.saves.codeFor(v, it)) } } }
+
+    /** The entry of [id], or null when it is a file that may be changed and Vault (or its encrypted folder) is locked: then it can still be saved. */
+    private fun entryIfOpen(id: String): Entry? = try { entryOf(vault(), id) } catch (x: FileNotFoundException) { if (mayChange(id)) null else throw x }
+
     override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor {
-        val v = vault()
+        settle(documentId)
         val c = MatrixCursor(projection ?: DOC_COLS)
-        addRow(c, documentId, entryOf(v, documentId))
+        val e = if (mayChange(documentId)) entryIfOpen(documentId) else entryOf(vault(), documentId)
+        if (e != null || !documentId.startsWith(OPENED)) { addRow(c, documentId, e); return c }
+        // Locked. An app that is about to save asks what it may do; it learns nothing it was not told before.
+        val saved = Edits.saves.waiting(codeOf(documentId))
+        c.newRow().apply {
+            add(Document.COLUMN_DOCUMENT_ID, documentId)
+            add(Document.COLUMN_DISPLAY_NAME, plainName(documentId, documentId))
+            add(Document.COLUMN_MIME_TYPE, Files.mime(documentId))
+            if (saved != null) { add(Document.COLUMN_SIZE, saved.size); add(Document.COLUMN_LAST_MODIFIED, saved.time) }
+            add(Document.COLUMN_FLAGS, Document.FLAG_SUPPORTS_WRITE)
+        }
         return c
     }
 
@@ -232,19 +263,27 @@ class VaultProvider : DocumentsProvider() {
         runCatching { isInside(pathOf(documentId), pathOf(parentDocumentId)) }.getOrDefault(false)
 
     override fun getDocumentType(documentId: String): String {
+        if (mayChange(documentId)) return Files.mime(documentId)
         val e = entryOf(vault(), documentId) ?: return Document.MIME_TYPE_DIR
         return if (e.isDir) Document.MIME_TYPE_DIR else Files.mime(e.name)
     }
 
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
+        settle(documentId)
+        val change = mayChange(documentId)
+        if (mode != "r" && documentId.startsWith(OPENED)) {
+            if (!change) throw FileNotFoundException("This file was opened only to be read")
+            val e = entryIfOpen(documentId)
+            return Edits.open(codeOf(documentId), mode, VaultApp.app.vault.takeIf { e != null }, e)
+        }
         val v = vault()
         val e = entryOf(v, documentId) ?: throw FileNotFoundException("A folder")
         if (e.isDir) throw FileNotFoundException("A folder")
+        // A new file, and a very big one, is stored as it comes in; any other goes in as a whole once the other app is done.
+        if ((mode == "w" || mode == "wt") && (e.size == 0L || e.size > Edits.LIMIT)) return openForWrite(v, e)
+        if (mode != "r") return Edits.open(Edits.saves.codeFor(v, e), mode, v, e)
+        if (Edits.busy()) Edits.reading(Edits.saves.codeFor(v, e), e)?.let { return it }
         val sm = context!!.getSystemService(StorageManager::class.java)
-        // Only a whole new copy ("w", "wt") is taken. "rw" and "a" would need the old bytes in place, and treating them as
-        // a full replace would cut the file down to whatever the other app happens to write.
-        if ((mode == "w" || mode == "wt") && !documentId.startsWith(OPENED)) return openForWrite(v, e)
-        if (mode != "r") throw FileNotFoundException("Vault takes only whole saves (mode $mode)")
         // Android serves the file through a small FUSE mount that it sometimes fails to bring back up ("mount point is
         // unavailable"): a few tries, each with a fresh reader, before giving up.
         var last: Throwable? = null

@@ -93,7 +93,7 @@ class VaultApp : Application() {
         app = this
         settings = Settings(this)
         // Before the vault can be opened (that waits for this thread): what an app that was killed could not clean up.
-        io.execute { Traces.sweep(this); Traces.removeParts(this) }
+        io.execute { Traces.sweep(this); Traces.removeParts(this); Edits.tidy() }
         registerReceiver(object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) { lock() }
         }, IntentFilter(Intent.ACTION_SCREEN_OFF))
@@ -139,7 +139,8 @@ class VaultApp : Application() {
         }
         vault = v
         VaultProvider.notifyRoots(this)
-        io.execute { saveCache(v) }
+        // Also what was saved in the last moment before this, when [Unlock] had looked already.
+        io.execute { saveCache(v); Edits.deliver(v) }
         scheduleUpkeep(v, 5_000)
     }
 
@@ -181,14 +182,17 @@ class VaultApp : Application() {
         val store = Stores.open(this, tree)
         if (store !is com.tjshea.vault.core.FileBlobStore) return false
         saveCache(v)
-        val nv = runCatching { Vault.openWithKeys(store, v.keys, settings.readCache()) }.getOrNull() ?: return false
-        val done = java.util.concurrent.CountDownLatch(1)
-        main.post {
-            if (vault === v) { v.onChange = null; v.boxes.closeAll(); unlocked(nv) }
-            done.countDown()
+        // No save goes into the one while the other is being opened.
+        return synchronized(Edits.STORE) {
+            val nv = runCatching { Vault.openWithKeys(store, v.keys, settings.readCache()) }.getOrNull() ?: return false
+            val done = java.util.concurrent.CountDownLatch(1)
+            main.post {
+                if (vault === v) { v.onChange = null; v.boxes.closeAll(); unlocked(nv) }
+                done.countDown()
+            }
+            done.await()
+            vault === nv
         }
-        done.await()
-        return vault === nv
     }
 
     /** Long jobs under way (moves, copies): asked to stop when the vault locks, so the next open never races them. */

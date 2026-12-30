@@ -106,6 +106,9 @@ class ViewerActivity : Activity() {
     private var closers = ArrayList<() -> Unit>()
     private var video: VideoView? = null
     private val onLock: () -> Unit = { finish() }
+    /** The stored file that is shown: it is another one once the file was changed in another app. */
+    private var shown: String? = null
+    private val onChange: () -> Unit = { showNewer() }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -152,9 +155,22 @@ class ViewerActivity : Activity() {
         video?.let { out.putInt("pos", it.currentPosition) }
     }
 
+    override fun onResume() {
+        super.onResume()
+        app.addChangeListener(onChange)
+        showNewer()
+    }
+
     override fun onPause() {
         super.onPause()
+        app.removeChangeListener(onChange)
         video?.pause()
+    }
+
+    /** Shows the file anew when it was edited in another app and saved since it was opened here. */
+    private fun showNewer() {
+        val now = app.vault?.entry(path)?.blob ?: return
+        if (shown != null && now != shown && modeOf(path) != Mode.MEDIA) show(path)
     }
 
     override fun onDestroy() {
@@ -183,6 +199,7 @@ class ViewerActivity : Activity() {
     private fun show(p: String, startMs: Int = 0) {
         closeContent()
         path = p
+        shown = app.vault?.entry(p)?.blob
         if (number != 0) inBox[number] = p to siblings
         title.text = p.substringAfterLast('/')
         bar.visibility = View.VISIBLE

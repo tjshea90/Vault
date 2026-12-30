@@ -62,7 +62,7 @@ class EncryptedFolders(private val a: MainActivity) {
         val v = app.vault ?: return
         if (b.isOpen) { then(); return }
         ask("\"${b.name}\" is encrypted", why, listOf("Password"), "Open", newPassword = false, declined = declined,
-            work = { p, stop -> if (v.boxes.open(b, p[0], stop)) null else "That is not its password" }) {
+            work = { p, stop -> if (v.boxes.open(b, p[0], stop)) { Edits.deliver(v); null } else "That is not its password" }) {
             then()
             if (b.unreadable > 0) a.toast("${files(b.unreadable)} in this folder could not be read")
             if (resume) goOn(b)

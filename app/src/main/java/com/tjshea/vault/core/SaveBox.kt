@@ -53,6 +53,9 @@ class SaveBox(dir: File) {
     /** True when the address [code] was given out for changing a file. */
     fun has(code: String): Boolean = isCode(code) && File(notes, code).isFile
 
+    /** True when the file with the address [code] is one of an encrypted folder. */
+    fun encrypted(code: String): Boolean = isCode(code) && runCatching { read(code).boxId.isNotEmpty() }.getOrDefault(false)
+
     /** The code of the address for [e]: made with the vault's key (in an encrypted folder with that folder's own), always the same for a file. */
     fun codeFor(v: Vault, e: Entry): String {
         val own = ownCode(v, e)
@@ -202,6 +205,8 @@ class SaveBox(dir: File) {
         sync(late)
     }
 
+    fun nothingWaits(): Boolean = late.list().isNullOrEmpty()
+
     /** The saves that wait, oldest first. */
     fun waiting(): List<Late> = late.listFiles().orEmpty().mapNotNull { f ->
         val code = f.name.substringBeforeLast('.')
@@ -317,7 +322,7 @@ class SaveBox(dir: File) {
      * Removes what is of no use any more: half-written files, notes of files not opened for [NOTE_AGE_MS] (or beyond the newest
      * [MAX_NOTES]), and saves nobody can ever open because their note is gone. A save with a note always waits. At the start of the app only.
      */
-    fun tidy(now: Long = System.currentTimeMillis()) {
+    @Synchronized fun tidy(now: Long = System.currentTimeMillis()) {
         for (d in listOf(notes, late)) for (f in d.listFiles().orEmpty()) if (f.name.startsWith(TEMP)) f.delete()
         for (f in late.listFiles().orEmpty()) if (!has(f.name.substringBeforeLast('.'))) f.delete()
         val wanted = late.listFiles().orEmpty().mapTo(HashSet()) { it.name.substringBeforeLast('.') }

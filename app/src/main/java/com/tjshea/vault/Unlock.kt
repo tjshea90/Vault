@@ -30,7 +30,8 @@ object Unlock {
                         "The vault folder cannot be reached. It may have been moved, renamed or deleted, or the SD card is out. " +
                             "Use Forgot PIN to choose the folder again with your recovery code."
                     } else {
-                        val v = Vault.openWithKeys(Stores.open(app, tree), secrets.keys, s.readCache())
+                        // A save under way in another app's file ends first, and what was saved while Vault was locked is in before it shows.
+                        val v = synchronized(Edits.STORE) { Vault.openWithKeys(Stores.open(app, tree), secrets.keys, s.readCache()).also { Edits.deliver(it) } }
                         // Tj may have left, or turned the screen off, while it was opening: then it is locked again at
                         // once, also when Tj is back already.
                         app.main.post { app.unlocked(v); if (!app.onScreen || app.locks != locks) app.lock() }
