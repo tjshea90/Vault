@@ -10,7 +10,9 @@ the device outside the vault? Every made-up name and text holds the word MARK, s
 PART: use (what the old and the new version leave, the update, speed), vlc (default app, swipes, screen off, VLC open
 already), kill (kills at random moments, moves cut off, restart, everything out again with the code), boxes (encrypted
 folders: OLD.apk is the version before them; the update, speed, encrypting with kills in the middle, a film from one in
-VLC, what is left on the device, everything out again with the code and the password). None: all but boxes.
+VLC, what is left on the device, everything out again with the code and the password), edit (files opened, changed and
+saved in other apps: the stand-in editor of the test APK, WORKDIR/editor.apk, and real ones from F-Droid, WORKDIR/markor.apk and
+the like; OLD.apk is the version before, 1.3.0; with Vault locked and killed meanwhile). None: all but boxes and edit.
 """
 import io, os, random, re, subprocess, sys, tarfile, time, zipfile
 import faulthandler, threading
@@ -191,6 +193,14 @@ def make_files(d):
     def w(p, b):
         p = f"{d}/{p}"; os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "wb") as f: f.write(b)
+    if PART == "edit":
+        w(f"{MARK} notes.txt", (f"{MARK} text line\n" * 4).encode())
+        w(f"{MARK} list.txt", f"{MARK} milk\neggs\n".encode())
+        w(f"{MARK} data.bin", rnd.randbytes(3_000_000))
+        w(f"{MARK} papers/{MARK} letter.txt", f"{MARK} dear all\n".encode())
+        for i in range(20): w(f"{MARK} many/{MARK} {i}.dat", rnd.randbytes(rnd.randrange(1, 60_000)))
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0x3366cc:size=800x600:duration=1", "-frames:v", "1", f"{d}/{MARK} picture.png"], check=True)
+        return
     ff = ["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i"]
     os.makedirs(f"{d}/{MARK} films", exist_ok=True)
     subprocess.run(ff + ["testsrc2=size=1280x720:rate=30:duration=120", "-f", "lavfi", "-i", "sine=frequency=300:duration=120", "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "6M", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", f"{d}/{MARK} films/{MARK} film.mp4"], check=True)
@@ -993,6 +1003,212 @@ def boxes():
     check(r.returncode == 0 and d.returncode == 0, f"with the password too: all {len(want) + len(papers)} files come back byte for byte {d.stdout[:400]}")
 
 
+# ------------------------------------------------------------ files changed in other apps
+
+EDITOR = "com.tjshea.vault.test"
+orders = 0
+
+
+def order(how, text="", wait_s=40, **more):
+    """Tells the stand-in editor what to do with the file it has open, and answers what it said when it was done (None: it said nothing)."""
+    global orders
+    orders += 1
+    x = "".join(f" --ei {k} {v}" for k, v in more.items())
+    sh(f"am start -n {EDITOR}/com.tjshea.vault.TestEditorActivity --es how {how} --es text '{text}' --ei n {orders}{x}")
+    end = time.time() + wait_s
+    while time.time() < end:
+        m = re.search(rf"end {orders} \S+ (.*)", adb("logcat", "-d", "-s", "TestEditor"))
+        if m: return m.group(1).strip()
+        time.sleep(0.2)
+    return None
+
+
+def out_of_the_vault(passwords=None):
+    """Every file in the vault as a computer finds it, with the recovery code: {path: bytes}."""
+    subprocess.run(["rm", "-rf", f"{WORK}/pulled", f"{WORK}/restored"])
+    adb("pull", VAULT, f"{WORK}/pulled", timeout=300)
+    here = os.path.dirname(os.path.abspath(__file__))
+    r = subprocess.run([sys.executable, f"{here}/../recover_vault.py", f"{WORK}/pulled", code, f"{WORK}/restored"] + (["--passwords", passwords] if passwords else []), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    if r.returncode not in (0, 2): say(r.stdout[-400:] + r.stderr[-400:])
+    out = {}
+    for d, _, fs in os.walk(f"{WORK}/restored"):
+        for f in fs: out[os.path.relpath(os.path.join(d, f), f"{WORK}/restored")] = open(os.path.join(d, f), "rb").read()
+    return out
+
+
+def rest_is_whole(now, but, what):
+    """Every made-up file is there as it was, but the ones in [but]; answers what else there is."""
+    lost = [p for p in want if p not in but and now.get(p) != open(os.path.join(src, p), "rb").read()]
+    check(not lost, f"{what}: every other file is the same, byte for byte {lost[:4]}")
+    return [p for p in now if p not in want]
+
+
+def open_with(name, app, folder=None):
+    """A long press on the file, "Open with…", and the app in Android's list. Answers whether that was there."""
+    if folder: go(folder)
+    up_to(name); long_press(find(f"^{re.escape(name)}$")); time.sleep(1); menu("Open with…"); time.sleep(2)
+    n = wait(f"^{app}$", 6)
+    for _ in range(3):
+        if n: break
+        scroll(); time.sleep(1); n = find(f"^{app}$")
+    shot(f"open-with-{re.sub('[^a-z]', '', app.lower())}")
+    if not n: say(f"      no {app} in the list: {[str(x) for x in ui() if x.text][:30]}"); return False
+    tap_node(n); time.sleep(1)
+    j = find("(?i)^just once$")
+    if j: tap_node(j)
+    return True
+
+
+def wake(): sh("input keyevent 224; input keyevent 82; wm dismiss-keyguard"); time.sleep(1)
+
+
+def waiting(): return sh(f"ls /data/data/{PKG}/no_backup/edits/late 2>/dev/null").split()
+
+
+def edit():
+    notes_txt, list_txt, letter = f"{MARK} notes.txt", f"{MARK} list.txt", f"{MARK} papers/{MARK} letter.txt"
+    old_text = open(f"{src}/{notes_txt}").read()
+    say(adb("install", "-r", "-t", f"{WORK}/editor.apk", timeout=120).strip()[-60:])
+    say("--- opened in another app, changed and saved")
+    unlock()
+    check(open_with(notes_txt, "Test editor"), "the editor is in Vault's Open with list")
+    time.sleep(2)
+    say("      " + repr(re.findall(r"TestEditor: (got.*)", adb("logcat", "-d", "-s", "TestEditor"))[-1:]))
+    a = order("wt", f"{MARK} first change")
+    check(a == f"ok [{MARK} first change]name=Document {a[-20:-15] if a else ''}" or bool(a and a.startswith(f"ok [{MARK} first change]")), f"it saves, and reads what it saved: {a}")
+    check(bool((order("rw", "FIRST", at=len(MARK) + 1) or "").startswith(f"ok [{MARK} FIRST change]")), "it changes a part of it in place")
+    start(); time.sleep(1.5); up_to(notes_txt); tap(f"^{re.escape(notes_txt)}$"); time.sleep(2)
+    check(find("FIRST change") is not None, "Vault's own viewer shows the change"); shot("viewer-after-the-edit")
+    sh("input keyevent 4"); time.sleep(0.5)
+    now = out_of_the_vault()
+    check(now.get(notes_txt) == f"{MARK} FIRST change".encode(), "that is what the vault holds")
+    check(rest_is_whole(now, {notes_txt}, "after the first edits") == [], "and nothing else came in")
+
+    say("--- Vault locked by the screen while the editor has the file")
+    check(screen_off(), "the screen turned off locks it"); wake()
+    check((order("read") or "").startswith("failed"), "the editor can't read it any more")
+    a = order("wt", f"{MARK} typed while locked")
+    say(f"      it saves, then can't read it back: {a}")
+    end = time.time() + 10
+    while time.time() < end and not waiting(): time.sleep(0.3)
+    shot("saved-while-locked")
+    check(len(waiting()) == 1, f"the save waits in Vault {waiting()}")
+    hit = sh(f"grep -rl 'typed while locked' /data/data/{PKG} /data/media/0 2>/dev/null").split()
+    check(not hit, f"nothing of it can be read on the device {hit}")
+    start(); pin(); check(opened(), "opened with the PIN"); time.sleep(0.5); shot("delivered")
+    check(not waiting(), "it is in")
+    check(out_of_the_vault().get(notes_txt) == f"{MARK} typed while locked".encode(), "with what was typed")
+
+    say("--- Vault killed by Android while the editor has the file")
+    p = pid(); sh(f"kill -9 {p}"); time.sleep(1.5)
+    a = order("wt", f"{MARK} typed after the kill")
+    time.sleep(1)
+    check(len(waiting()) == 1 and pid() != p, f"a killed Vault takes the save as well: {a}")
+    start(); pin(); opened(); time.sleep(0.5)
+    now = out_of_the_vault()
+    check(now.get(notes_txt) == f"{MARK} typed after the kill".encode(), "and it goes in with the next PIN")
+    check(rest_is_whole(now, {notes_txt}, "after that") == [], "nothing else came in")
+
+    say("--- the editor killed in the middle of a save, and while it has the file open")
+    go(f"{MARK} papers"); open_with(f"{MARK} letter.txt", "Test editor"); time.sleep(2)
+    order("crash", f"{MARK} half", wait_s=3); time.sleep(3)
+    now = out_of_the_vault()
+    beside = letter.replace(".txt", " (unfinished save).txt")
+    check(now.get(letter) == open(f"{src}/{letter}", "rb").read() and now.get(beside) == f"{MARK} half".encode(), f"the file is as it was, with the unfinished save next to it {[k for k in now if 'papers' in k]}")
+    start(); time.sleep(1.5); up_to(f"{MARK} letter.txt"); open_with(f"{MARK} letter.txt", "Test editor"); time.sleep(2)
+    a = order("hold", "DEAR", at=len(MARK) + 1); time.sleep(8)
+    order("die", wait_s=2); time.sleep(2)
+    now = out_of_the_vault()
+    check(now.get(letter) == f"{MARK} DEAR all\n".encode(), f"a change in a file that stays open is stored after a moment, also when the app is killed then: {a}")
+    start(); time.sleep(1); sh("input keyevent 4"); time.sleep(0.5)
+
+    say("--- Vault killed at any moment of a save, again and again")
+    rnd = random.Random(3)
+    last = now[list_txt]
+    hits = kept = 0
+    for i in range(14):
+        up_to(list_txt); 
+        if not open_with(list_txt, "Test editor"): break
+        time.sleep(1.5)
+        body = bytes([65 + i]) * ((1 + i % 3) << 20) if i % 2 else f"{MARK} round {i}".encode()
+        orders_before = orders + 1
+        k = subprocess.Popen(["adb", "shell", f"i=0; while ! logcat -d -s TestEditor | grep -q 'got {orders_before} ' && [ $i -lt 400 ]; do i=$((i+1)); done; sleep {rnd.uniform(0, 0.5):.2f}; kill -9 $(pidof {PKG}) && echo killed"], stdout=subprocess.PIPE, text=True)
+        a = order("big", chr(65 + i), wait_s=6, at=1 + i % 3) if i % 2 else order("wt", body.decode(), wait_s=6)
+        hits += "killed" in k.communicate(timeout=60)[0]
+        time.sleep(0.5)
+        kept += len(waiting())
+        start(); pin(); opened(); time.sleep(1)
+        now = out_of_the_vault()
+        got = now.get(list_txt)
+        if not check(got in (last, body), f"round {i}: the old or the new version is there ({len(got or b'')} bytes; the editor said {(a or 'nothing')[:60]})"): break
+        extra = [x for x in rest_is_whole(now, {notes_txt, letter, list_txt}, f"round {i}") if x != beside]
+        wrong = [x for x in extra if now[x] not in (last, body) and not body.startswith(now[x][:20])]
+        say(f"      the {'new' if got == body else 'old'} one; next to it: {extra}")
+        check(not wrong, f"round {i}: nothing next to it but versions of it {wrong}")
+        for x in extra:  # cleared away, so that the next round starts as this one did
+            up_to(os.path.basename(x)); long_press(find(f"^{re.escape(os.path.basename(x))}$")); time.sleep(1)
+            d = find("^Delete$"); tap_node(d) if d else menu("Delete"); time.sleep(1); tap("(?i)^delete$"); time.sleep(1.5)
+        last = got
+    notes.append(f"Vault killed at a random moment of {hits} saves; {kept} times the save waited for the PIN")
+    say(notes[-1])
+    real_editors()
+    sh("input keyevent 3"); time.sleep(1)
+    left = [f for f in app_files() if "/cache/" in f]
+    check(not left, f"nothing left in the cache {left}")
+
+
+def real_editors():
+    """Markor (text) and a painting app, from F-Droid: opened from Vault, changed by hand, saved their own way."""
+    for apk, pkg, label, name, act in (("markor.apk", "net.gsantner.markor", "Markor.*", f"{MARK} notes.txt", markor), ("paint.apk", None, "(Fossify |Simple )?(Paint|Draw).*", f"{MARK} picture.png", paint)):
+        if not os.path.isfile(f"{WORK}/{apk}"): notes.append(f"{apk}: not there to be tried"); continue
+        say(f"--- {apk}")
+        say(adb("install", "-r", "-g", f"{WORK}/{apk}", timeout=300).strip()[-60:])
+        was = out_of_the_vault().get(name)
+        start(); time.sleep(1)
+        if roots() == 0: pin(); opened(); time.sleep(1)
+        if not open_with(name, label): problems.append(f"{apk} is not in the list"); continue
+        time.sleep(6); shot(apk + "-open"); say(f"      in front: {top()}; {[str(x) for x in ui() if x.text or x.desc][:40]}")
+        try: act()
+        except Lost as x: say(f"      {x}")
+        time.sleep(3); shot(apk + "-saved")
+        now = out_of_the_vault()
+        ok = now.get(name) != was and now.get(name)
+        check(bool(ok), f"{label}: what it saved is in the vault ({len(was)} bytes before, {len(now.get(name) or b'')} now) {(now.get(name) or b'')[:80]}")
+        say(f"      more files than before: {[x for x in now if x not in want]}")
+        logs(r"TestEditor|Vault  |AndroidRuntime", 12)
+        notes.append(f"{label}: {'saves back into the vault' if ok else 'does NOT save back'}")
+        sh("input keyevent 3"); time.sleep(1)
+
+
+def markor():
+    for _ in range(4):  # its first questions
+        n = find(r"(?i)^(ok|close|allow|got it|skip|done|cancel)$")
+        if not n: break
+        tap_node(n); time.sleep(1.5)
+    e = next((x for x in ui() if x.cls == "EditText"), None)
+    if not e:
+        n = find(r"(?i)^edit$")
+        if n: tap_node(n); time.sleep(1.5)
+        e = next((x for x in ui() if x.cls == "EditText"), None)
+    if not e: raise Lost("no text field")
+    tap_node(e); time.sleep(0.5); sh("input keyevent 123"); slowly("typedinmarkor")
+    shot("markor-typed")
+    n = find(r"(?i)^save$")
+    if n: tap_node(n)
+    else: sh("input keyevent 4"); time.sleep(1); sh("input keyevent 4")
+
+
+def paint():
+    w, h = size()
+    sh(f"input swipe {w // 4} {h // 3} {w * 3 // 4} {h // 2} 400"); time.sleep(1); shot("painted")
+    n = find(r"(?i)^save$")
+    if not n: tap("More options", 5); time.sleep(1); n = find(r"(?i)^save$")
+    if not n: raise Lost(f"no Save: {[str(x) for x in ui() if x.text or x.desc][:30]}")
+    tap_node(n); time.sleep(2)
+    n = find(r"(?i)^(ok|save|yes)$")
+    if n: tap_node(n)
+
+
 def first_starts(label, n=5):
     """How long a film from the vault takes to play when VLC starts for the very first time (its data wiped each time)."""
     took = []
@@ -1025,6 +1241,13 @@ def main():
         updated()
         boxes()
         crash = [l for l in adb("logcat", "-b", "crash", "-d").splitlines() if PKG in l]
+        check(not crash, f"no crash {crash[:3]}")
+        return
+    if PART == "edit":
+        start(); pin(); opened(); time.sleep(1); sh("input keyevent 3"); time.sleep(1)
+        updated()
+        edit()
+        crash = [l for l in adb("logcat", "-b", "crash", "-d").splitlines() if PKG in l and EDITOR not in l]
         check(not crash, f"no crash {crash[:3]}")
         return
     if PART in ("", "use"): used()

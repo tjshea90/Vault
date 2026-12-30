@@ -2,7 +2,8 @@ name: Clean close, end to end
 
 # Real release APKs on emulators, with VLC: a vault made by the released version is used, updated, opened in VLC, swiped
 # away, killed and restarted; every stored byte must stay, and no file name may be left on the device
-# (tools/clean_close/e2e.py). Part "boxes": encrypted folders, updated from 1.2.0. Only by hand (Run workflow), and
+# (tools/clean_close/e2e.py). Part "boxes": encrypted folders, updated from 1.2.0; part "edit": files changed in other apps, updated
+# from 1.3.0. Only by hand (Run workflow), and
 # better one part at a time: all eight jobs take 150 to 250 build minutes (free while the repo is public; as a private one it
 # shares about 2,000 free minutes a month with all of Tj's private repos).
 on:
@@ -30,10 +31,12 @@ jobs:
       - name: The new version, built and signed as a release; and the released one
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
-          ./gradlew --no-daemon assembleRelease -PversionCode=999 -PversionName=0.0.0-test
+          ./gradlew --no-daemon assembleRelease assembleDebugAndroidTest -PversionCode=999 -PversionName=0.0.0-test
           mkdir -p work && cp app/build/outputs/apk/release/app-release.apk work/new.apk
           gh release download v1.1.1 -p '*.apk' -O work/old.apk
           gh release download v1.2.0 -p '*.apk' -O work/old120.apk
+          gh release download v1.3.0 -p '*.apk' -O work/old130.apk
+          cp app/build/outputs/apk/androidTest/debug/*.apk work/editor.apk
       - uses: actions/upload-artifact@v4
         with: { name: apks, path: work/, retention-days: 3 }
   e2e:
@@ -58,6 +61,13 @@ jobs:
           echo "VLC $V $F"; curl -fsSL -o work/vlc.apk "$B/$V/$F"; ls -l work
           sudo apt-get install -y -q ffmpeg >/dev/null
           pip install --quiet cryptography
+      - name: Real editors from F-Droid
+        if: matrix.part == 'edit'
+        run: |
+          get() { V=$(curl -fsSL "https://f-droid.org/api/v1/packages/$1" | python3 -c 'import json,sys;print(json.load(sys.stdin)["suggestedVersionCode"])') && curl -fsSL -o "work/$2" "https://f-droid.org/repo/$1_$V.apk" && echo "$1 $V"; }
+          get net.gsantner.markor markor.apk || echo "no Markor"
+          get org.fossify.paint paint.apk || get com.simplemobiletools.draw.pro paint.apk || echo "no painting app"
+          ls -l work
       - name: Room on the build machine for the emulator's storage
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android/sdk/ndk && df -h / | tail -1
       - name: Enable KVM
@@ -77,7 +87,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
             ${{ matrix.api == 29 && 'bash tools/emulator_heap.sh' || 'echo "Android 16 has a real limit of its own"' }}
-            python3 tools/clean_close/e2e.py work/${{ (matrix.part == 'boxes' || matrix.part == 'first') && 'old120' || 'old' }}.apk work/new.apk work/vlc.apk work ${{ matrix.part }}
+            python3 tools/clean_close/e2e.py work/${{ matrix.part == 'edit' && 'old130' || (matrix.part == 'boxes' || matrix.part == 'first') && 'old120' || 'old' }}.apk work/new.apk work/vlc.apk work ${{ matrix.part }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
