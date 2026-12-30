@@ -617,7 +617,9 @@ def prepare():
     say("--- a vault made and filled with the released version")
     code = set_up()
     shot("new-vault")
-    sh("input keyevent 3")
+    for _ in range(3):
+        time.sleep(1)
+        if leave() >= 0: break
     adb("push", src + "/.", "/sdcard/src", timeout=300)
     sh("cd /sdcard/src && find . -type f -exec touch -d '2026-01-05 10:00:00' {} + ; for f in /sdcard/src/* ; do mv \"$f\" " + VAULT + "/ ; done")
     start(); pin(); opened()
@@ -1109,6 +1111,25 @@ def edit():
     check(now.get(notes_txt) == f"{MARK} typed after the kill".encode(), "and it goes in with the next PIN")
     check(rest_is_whole(now, {notes_txt}, "after that") == [], "nothing else came in")
 
+    say("--- Vault killed and saved to at once, again and again: its first answer comes before the app itself has started")
+    lost, sizes = [], []
+    for i in range(30):
+        text = f"{MARK} at once " + "x" * i
+        old = pid()
+        if old: sh(f"kill -9 {old}")
+        a = order("wt", text, wait_s=15)
+        end = time.time() + 5
+        while time.time() < end and not waiting(): time.sleep(0.1)
+        size = sh(f"stat -c %s /data/data/{PKG}/no_backup/edits/late/* 2>/dev/null").split()
+        # Each save is a byte longer than the one before; it is kept with the same number of bytes around it.
+        if len(size) != 1 or (sizes and int(size[0]) != sizes[0] + i): lost.append((i, a, size))
+        if size and not sizes: sizes.append(int(size[0]) - i)
+    check(not lost, f"30 saves to a Vault that was just killed: every one is kept {lost[:4]}")
+    start(); pin(); opened(); time.sleep(0.5)
+    now = out_of_the_vault()
+    check(now.get(notes_txt) == text.encode(), "and the last one goes in with the PIN")
+    check(rest_is_whole(now, {notes_txt}, "after those") == [], "nothing else came in")
+
     say("--- the editor killed in the middle of a save, and while it has the file open")
     go(f"{MARK} papers"); open_with(f"{MARK} letter.txt", "Test editor"); time.sleep(2)
     order("crash", f"{MARK} half", wait_s=3); time.sleep(3)
@@ -1121,6 +1142,21 @@ def edit():
     now = out_of_the_vault()
     check(now.get(letter) == f"{MARK} DEAR all\n".encode(), f"a change in a file that stays open is stored after a moment, also when the app is killed then: {a}")
     start(); time.sleep(1); sh("input keyevent 4"); time.sleep(0.5)
+
+    say("--- Vault swiped away while an app has a file open and has just changed it")
+    up_to(f"{MARK} letter.txt"); open_with(f"{MARK} letter.txt", "Test editor"); time.sleep(2)
+    ed = pid(EDITOR)
+    order("hold", "HEAR", at=len(MARK) + 1); swiped = recents_swipe("Vault"); time.sleep(2)
+    say(f"      swiped {swiped}; Vault's process {pid() or 'gone'}, the editor's {'still there' if pid(EDITOR) == ed else 'ended by Android'}")
+    left = sh(f"ls /data/data/{PKG}/no_backup/edits/going 2>/dev/null").split()
+    start(); pin(); opened(); time.sleep(0.8); shot("after-the-swipe"); time.sleep(1)
+    now = out_of_the_vault()
+    v = now.get(letter)
+    check(v in (f"{MARK} DEAR all\n".encode(), f"{MARK} HEAR all\n".encode()), f"the file is whole, with or without the last change: {v}")
+    notes.append(f"Vault swiped away with a file open in another app that was changed a moment ago: {'the change is in' if b'HEAR' in v else 'the change is lost'}{', and Vault said so' if left and b'HEAR' not in v else ''}")
+    check(b"HEAR" in v or bool(left), f"a lost change is not lost in silence {left}")
+    time.sleep(2)
+    check(not sh(f"ls /data/data/{PKG}/no_backup/edits/going 2>/dev/null").split(), "and that is said once")
 
     say("--- Vault killed at any moment of a save, again and again")
     rnd = random.Random(3)

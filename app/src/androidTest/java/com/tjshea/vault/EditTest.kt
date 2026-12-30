@@ -335,7 +335,25 @@ class EditTest {
         assertTrue(edit("read").startsWith("failed"))
         assertTrue(edit("wt", "back").startsWith("ok [back]"))
         assertEquals("back", text("Else/renamed.txt"))
-        assertEquals(5, all().size)
+        assertEquals(4, all().size)
+        // Into the encrypted folder and out of it, while the app has it open: the saves go with it, and are never left in the open.
+        v.move(listOf("Else/renamed.txt"), "Private")
+        assertTrue(edit("wt", "in the folder").startsWith("ok [in the folder]"))
+        assertEquals("in the folder", text("Private/renamed.txt")); assertNull(v.entry("Else/renamed.txt")); assertNotNull(v.entry("Private/renamed.txt")!!.box)
+        v.move(listOf("Private/renamed.txt"), "Else")
+        assertTrue(edit("rw", "NOW").startsWith("ok [NOWthe folder]"))
+        assertEquals("NOWthe folder", text("Else/renamed.txt")); assertEquals(4, all().size)
+    }
+
+    /** Two apps have the same file; what the first one changed in it was made from what the second one replaced. */
+    @Test fun twoAppsAtOnce_neitherSaveIsLost() {
+        edit("hold", "", note)
+        ctx.contentResolver.openOutputStream(VaultProvider.uriOf(note), "wt")!!.use { it.write("from the other app".toByteArray()) }
+        waitFor("the other app's version") { text(note) == "from the other app" }
+        edit("hold", "THE")
+        edit("release")
+        waitFor("the first app's version, next to it") { v.entry("Papers/note (other save).txt") != null }
+        assertEquals("from the other app", text(note)); assertTrue(text("Papers/note (other save).txt").startsWith("THE quick"))
     }
 
     @Test fun noRoom_isSaidWhileTheAppStillHasTheText() {
@@ -419,12 +437,12 @@ class EditTest {
                 assertEquals(name, if (look) hidden else 0, both.first { it.action == Intent.ACTION_VIEW }.flags and hidden)
                 assertEquals(name, 0, both.first { it.action == Intent.ACTION_EDIT }.flags and hidden)
             }
-            // A default app: asked to edit when it can (a picture), else to show.
-            for ((g, name, action) in listOf(Triple(DefaultApps.Group.IMAGE, "a.png", Intent.ACTION_EDIT), Triple(DefaultApps.Group.TEXT, "a.txt", Intent.ACTION_VIEW))) {
+            // A default app is asked to show the file, also one that can edit; of a picture only looked at no card is left. It may save all the same.
+            for ((g, name, flags) in listOf(Triple(DefaultApps.Group.IMAGE, "a.png", hidden), Triple(DefaultApps.Group.TEXT, "a.txt", 0))) {
                 s.setOpener(g.name, editor.flattenToString(), "Test editor")
                 inst.runOnMainSync { DefaultApps.open(a, v.entry(name)!!, emptyList()) }
                 val i = c.got.poll(5, TimeUnit.SECONDS)!!
-                assertEquals(editor, i.component); assertEquals(action, i.action); assertTrue(i.flags and write != 0); assertEquals(0, i.flags and hidden)
+                assertEquals(editor, i.component); assertEquals(Intent.ACTION_VIEW, i.action); assertTrue(i.flags and write != 0); assertEquals(name, flags, i.flags and hidden)
             }
         } finally {
             inst.removeMonitor(c)
