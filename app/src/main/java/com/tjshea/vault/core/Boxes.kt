@@ -602,7 +602,7 @@ class Boxes internal constructor(private val v: Vault) {
      * then read back from the disk as a whole (every seal, the length, and the CRC32 against what came in) before it gets
      * its real name. On any failure nothing of it stays and the error is thrown. The index is the caller's.
      */
-    internal fun write(box: Box, k: BoxKeys, path: String, isDir: Boolean, input: InputStream?, expected: Long, modified: Long, w: BoxWork): Entry {
+    internal fun write(box: Box, k: BoxKeys, path: String, isDir: Boolean, input: InputStream?, expected: Long, modified: Long, w: BoxWork, blob: String = v.newBlobName()): Entry {
         val name = path.substringAfterLast('/')
         val rel = rel(box, path)
         val session = box.keys ?: throw BoxLockedException()
@@ -610,7 +610,6 @@ class Boxes internal constructor(private val v: Vault) {
         val free = v.store.freeSpace()
         if (free >= 0 && free < BoxFile.storedLength(maxOf(0, expected)) + Vault.SPACE_MARGIN) throw NoSpaceException("Not enough free space for $name")
         val id = box.record.id
-        val blob = v.newBlobName()
         val tmp = BlobStore.TEMP_PREFIX + blob
         var created = false
         try {

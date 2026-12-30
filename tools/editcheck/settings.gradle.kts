@@ -1,3 +1,3 @@
 pluginManagement { repositories { mavenCentral() } }
 dependencyResolutionManagement { repositories { mavenCentral() } }
-rootProject.name = "vault-revcheck"
+rootProject.name = "vault-editcheck"

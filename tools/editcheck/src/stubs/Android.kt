@@ -53,7 +53,8 @@ class Handler(val looper: Looper) {
     fun removeCallbacks(r: Runnable) {}
 }
 object SystemClock { @JvmStatic fun uptimeMillis() = Sched.now }
-object Binder { var pid = 1000; @JvmStatic fun getCallingPid() = pid }
+/** Each app has one process here. */
+object Binder { var pid = 1000; @JvmStatic fun getCallingPid() = pid; @JvmStatic fun getCallingUid() = 10_000 + pid }
 
 /** The numbers of open files, as the kernel has them: which file a descriptor is, and who watches it. */
 object Kernel {

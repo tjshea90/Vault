@@ -56,7 +56,7 @@ class SaveBox(dir: File) {
     }
 
     private class Note(val boxId: ByteArray, val publicKey: ByteArray, val sealed: ByteArray, val front: ByteArray)
-    private class Secret(val privateKey: ByteArray, val blob: String, val path: String, val size: Long, val modified: Long, val before: String)
+    private class Secret(val privateKey: ByteArray, val blob: String, val path: String, val size: Long, val modified: Long, val next: String)
 
     // ------------------------------------------------------------ notes
 
@@ -77,15 +77,15 @@ class SaveBox(dir: File) {
         bytesToHex(if (e.box != null) v.boxes.openCode(e) else hmac(v.keys.enc, "vault-open:" + (e.blob ?: e.path))).take(24)
 
     /**
-     * Notes which file of [v] the address [code] stands for, now and after each change. [before]: the stored file that [e] is about to take the
-     * place of. The key stays the same as long as the file is under the same lock, or a save waits that only this key opens.
+     * Notes which file of [v] the address [code] stands for, now and after each change. [next]: the name of a new version that is about to be
+     * stored. The key stays the same as long as the file is under the same lock, or a save waits that only this key opens.
      */
-    @Synchronized fun note(v: Vault, code: String, e: Entry, before: String = "") {
+    @Synchronized fun note(v: Vault, code: String, e: Entry, next: String = "") {
         if (!isCode(code) || e.blob == null) throw IOException("Not a file")
         val old = runCatching { read(code) }.getOrNull()
         val was = if (old == null) null else keyFor(v, old)?.let { k -> try { runCatching { open(code, old, k) }.getOrNull() } finally { Arrays.fill(k, 0) } }
         val path = e.box?.let { e.path.substring(it.path.length + 1) } ?: e.path
-        if (was != null && was.blob == e.blob && was.path == path && was.size == e.size && was.modified == e.modified) {
+        if (was != null && was.blob == e.blob && was.path == path && was.size == e.size && was.modified == e.modified && (next.isEmpty() || was.next == next)) {
             File(notes, code).setLastModified(System.currentTimeMillis())
             return
         }
@@ -97,17 +97,23 @@ class SaveBox(dir: File) {
         val front = ByteArrayOutputStream()
         DataOutputStream(front).run { write(NOTE); writeByte(boxId.size); write(boxId); writeShort(pub.size); write(pub) }
         val body = ByteArrayOutputStream()
-        DataOutputStream(body).run { writeShort(priv.size); write(priv); writeUTF(e.blob); writeUTF(path); writeLong(e.size); writeLong(e.modified); writeUTF(before) }
+        DataOutputStream(body).run { writeShort(priv.size); write(priv); writeUTF(e.blob); writeUTF(path); writeLong(e.size); writeLong(e.modified); writeUTF(next) }
         // Its length must not tell how long the name is.
         val filled = body.toByteArray().let { it.copyOf((it.size / NOTE_STEP + 1) * NOTE_STEP) }
         val k = noteKey(v, e.box) ?: throw BoxLockedException()
         val nonce = Rand.bytes(Gcm.NONCE)
         val bytes = try { front.toByteArray() + nonce + Gcm.seal(k, nonce, filled, sealedFor(code, front.toByteArray())) } finally { Arrays.fill(k, 0) }
-        // The second address first: cut off in between, it is one too many, never one too few.
-        val own = ownCode(v, e)
-        if (own != code) write(own, SAME + code.toByteArray(Charsets.US_ASCII))
+        // The other addresses first: cut off in between, there is one too many, never one too few.
+        same(ownCode(v, e), code)
+        if (next.isNotEmpty()) same(ownCode(v, Entry(next, false, e.path, 0, 0, 0, 0, null, box = e.box)), code)
         write(code, bytes)
         sync(notes)
+    }
+
+    /** The file with the address [own], had it none yet, has the address [code]. */
+    private fun same(own: String, code: String) {
+        val to = SAME + code.toByteArray(Charsets.US_ASCII)
+        if (own != code && runCatching { File(notes, own).readBytes() }.getOrNull()?.contentEquals(to) != true) write(own, to)
     }
 
     /** What the seal of the note of [code] also covers, so that no note can be put in the place of another. */
@@ -143,7 +149,7 @@ class SaveBox(dir: File) {
     private fun origin(v: Vault, n: Note, s: Secret): Vault.Origin? {
         val box = boxOf(v, n)
         if (box == null && n.boxId.isNotEmpty()) return null // gone in this moment: never taken for a normal file
-        return Vault.Origin(s.blob, if (box == null) s.path else childPath(box.path, s.path), s.size, s.modified, box, s.before)
+        return Vault.Origin(s.blob, if (box == null) s.path else childPath(box.path, s.path), s.size, s.modified, box, s.next)
     }
 
     private fun boxOf(v: Vault, n: Note): Box? = if (n.boxId.isEmpty()) null else bytesToHex(n.boxId).let { id -> v.boxes.list().firstOrNull { it.id == id } }
@@ -267,21 +273,23 @@ class SaveBox(dir: File) {
 
     /**
      * Stores a whole save in the place of the file with the address [code] in the open vault [v]; [input] may be asked for more than once. In this
-     * order, so that cut off (or locked) anywhere the newest save is what the address leads to: the new version is on the disk and
-     * checked; an older save that still waited goes ([older]), or it would take the place of this one later; the address leads to the new
-     * version; the vault shows it; the old one goes.
+     * order, so that cut off (or locked) anywhere the address leads to the newest version there is: the name of the new version is noted;
+     * it is on the disk and checked; an older save that still waited goes ([older]), or it would take the place of this one later; the vault
+     * shows the new version; the old one goes; the note is that of the new version.
      */
     fun store(v: Vault, code: String, size: Long, time: Long, older: Boolean = true, input: () -> InputStream): Entry {
         fun drop() { if (older) { aside(code); File(late, code + WHOLE).delete() } }
         for (i in 1..9) {
-            val o = origin(v, code) ?: throw BoxLockedException()
-            val e = try {
-                v.save(o, input(), size, time) { old, new -> drop(); note(v, code, new, old.blob!!) }
-            } catch (x: Vault.ElsewhereException) {
-                continue
+            val name = v.newBlobName()
+            // Not while Vault stores the file anew somewhere else, and notes that.
+            val o = synchronized(v.opLock) {
+                (origin(v, code) ?: throw BoxLockedException()).also { o ->
+                    note(v, code, v.find(o) ?: Entry(o.blob, false, o.path, o.size, o.modified, 0, 0, null, box = o.box), name)
+                }
             }
-            // Only news for a file that came back, or got another name in the meantime.
+            val e = try { v.save(o, input(), size, time, name) { drop() } } catch (x: Vault.ElsewhereException) { continue }
             drop()
+            // If it can't be: the name noted before leads there as well.
             runCatching { note(v, code, e) }
             return e
         }
@@ -302,7 +310,7 @@ class SaveBox(dir: File) {
             val o = origin(v, n, s) ?: continue
             val name = (v.find(o)?.path ?: o.path).substringAfterLast('/')
             val done = try {
-                v.needRoom(l.size, name) // before a long read for nothing
+                v.needRoom(l.file.length(), name) // before a long read for nothing
                 // Read as a whole first: only what is wrong with the save itself makes it a damaged one, never trouble with the vault.
                 val opened = try { check(l, s) } catch (x: DamagedException) { null }
                 opened?.let { into(v, l, o, it) }
@@ -410,10 +418,9 @@ class SaveBox(dir: File) {
         val (names, all) = notes.listFiles().orEmpty().partition { it.length() == (SAME.size + 24).toLong() }
         all.filter { it.name !in wanted }.sortedByDescending { it.lastModified() }
             .forEachIndexed { i, f -> if (i >= MAX_NOTES || now - f.lastModified() > NOTE_AGE_MS) f.delete() }
-        // Of the second addresses only the newest of each file is ever asked for.
+        // Of the second addresses only the newest of each file is ever asked for, or the one before when the newest version never got in.
         names.groupBy { f -> runCatching { String(f.readBytes(), SAME.size, 24, Charsets.US_ASCII) }.getOrDefault("") }.forEach { (code, l) ->
-            val keep = if (has(code)) l.maxByOrNull { it.lastModified() } else null
-            for (f in l) if (f !== keep) f.delete()
+            for (f in l.sortedByDescending { it.lastModified() }.drop(if (has(code)) 2 else 0)) f.delete()
         }
     }
 

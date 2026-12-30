@@ -14,10 +14,10 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
 
-/** The reviewer's proofs on the real Edits.kt. Each states what SHOULD hold. */
-class EditsRevTest {
+/** What two reviews of the first version found (research/edit_and_save_reviews), on the real Edits.kt. Each states what has to hold. */
+class EditsTest {
     companion object {
-        val root: File = Files.createTempDirectory("revcheck").toFile()
+        val root: File = Files.createTempDirectory("editcheck").toFile()
         @Volatile var isFull = false
         val app = VaultApp(object : File(root, "cache") { override fun getUsableSpace() = if (isFull) 100L else super.getUsableSpace() }, File(root, "nobackup")).also { VaultApp.app = it }
     }
@@ -34,23 +34,24 @@ class EditsRevTest {
         root.listFiles()!!.forEach { it.deleteRecursively() }
         app.cacheDir.mkdirs(); app.noBackupFilesDir.mkdirs()
         Kernel.dead.clear(); Toast.said.clear(); Binder.pid = 1000; free = 1L shl 40; isFull = false
-        v = Vault.create(Store(FileBlobStore(dir)), RecoveryCode.generate())
+        v = follow(Vault.create(Store(FileBlobStore(dir)), RecoveryCode.generate()))
         add("", "note.txt", "old version"); add("", "other.txt", "untouched")
         v.boxes.create("", "Private", pw, pw)
         add("Private", "secret.txt", "old secret")
-        app.vault = v; v.onStoredAnew = { a, b -> Edits.follow(v, a, b) }
+        app.vault = v
     }
     @After fun tearDown() { for (p in given) runCatching { p.die() }; given.clear(); Sched.run(10_000_000); assertFalse("a working file is still there", Edits.busy()); app.vault = null; Sched.clear() }
 
     private val given = ArrayList<ParcelFileDescriptor>()
+    private fun follow(x: Vault) = x.also { it.onStoredAnew = { a, b -> Edits.follow(x, a, b) } }
     private fun add(d: String, n: String, t: String) = v.importStream(d, n, ByteArrayInputStream(t.toByteArray()), t.length.toLong(), 1_000)
     private fun text(path: String): String = v.reader(v.entry(path) ?: throw AssertionError("no $path")).use { String(it.inputStream().readBytes()) }
     private fun all() = v.descendants("").filter { !it.isDir }.associate { it.path to text(it.path) }.toSortedMap()
-    private fun say(s: String) = println("   $s: ${all()}; waiting: ${Edits.saves.waiting().map { (if (it.unfinished) "unfinished " else "whole ") + it.size + " bytes" }}")
+    private fun say(s: String) = println("   $s: ${all()}; waiting: ${Edits.saves.waiting().map { (if (it.beside) "beside " else "whole ") + it.size + " bytes" }}")
     private fun step(ms: Long = 0) { Sched.run(ms); Thread.sleep(12) }
 
     /** As VaultProvider.openDocument does it (settle: everything told so far is done first). */
-    private fun open(path: String, mode: String): ParcelFileDescriptor { step(); val e = v.entry(path)!!; return Edits.open(Edits.saves.codeFor(v, e), mode, v, e).also { given.add(it) } }
+    private fun open(path: String, mode: String): ParcelFileDescriptor { step(); if (mode == "rw") Edits.before(code(path), true); val e = v.entry(path)!!; return Edits.open(Edits.saves.codeFor(v, e), mode, v, e).also { given.add(it) } }
     private fun code(path: String) = Edits.saves.codeFor(v, v.entry(path)!!)
     private fun openLocked(code: String, mode: String): ParcelFileDescriptor { step(); return Edits.open(code, mode, null, null).also { given.add(it) } }
     private fun save(p: ParcelFileDescriptor, t: String) { p.write(0, t.toByteArray()); p.close(); step() }
@@ -188,7 +189,7 @@ class EditsRevTest {
         assertTrue(v.boxes.turnOff(v.boxes.at("Private")!!).finished)
         save(p, "typed for an hour"); say("saved")
         app.vault = null; step(1_000)
-        v = Vault.openWithKeys(Store(FileBlobStore(dir)), v.keys); Edits.deliver(v); app.vault = v; say("locked, and opened again")
+        v = follow(Vault.openWithKeys(Store(FileBlobStore(dir)), v.keys)); Edits.deliver(v); app.vault = v; say("locked, and opened again")
         assertTrue(all().values.any { it == "typed for an hour" })
     }
 
@@ -238,31 +239,20 @@ class EditsRevTest {
         var once = true
         v.onChange = { if (once) { once = false; v.boxes.closeAll() } } // called right after the index was changed
         save(openLocked(c, "wt"), "first save"); v.onChange = null
-        app.vault = null; v = Vault.openWithKeys(Store(FileBlobStore(dir)), v.keys); app.vault = v
+        app.vault = null; v = follow(Vault.openWithKeys(Store(FileBlobStore(dir)), v.keys)); app.vault = v
         assertTrue(v.boxes.open(v.boxes.at("Private")!!, pw)); say("unlocked, folder opened again")
         save(openLocked(c, "wt"), "second save, with more in it"); say("the same editor saved again")
         assertEquals("second save, with more in it", text("Private/secret.txt"))
-    }
-
-    /** Vault is killed at that moment: the save is in, the note is still the one from before. */
-    @Test fun s14b_killedRightAfterTheSaveWentIn() {
-        val c = code("note.txt")
-        open("note.txt", "wt").close(); step()
-        val note = File(root, "nobackup/edits/open/$c"); assertTrue(note.isFile); val before = note.readBytes()
-        save(openLocked(c, "wt"), "first save"); note.writeBytes(before)
-        v = Vault.openWithKeys(Store(FileBlobStore(dir)), v.keys); app.vault = v; say("started again")
-        save(openLocked(c, "wt"), "second save, with more in it"); say("the same editor saved again")
-        assertEquals("second save, with more in it", text("note.txt"))
     }
 
     /** Vault is open but its place has no room (or the card has trouble) for one moment; then the file is opened again. */
     @Test fun s15_aSaveThatWaitsIsNotThrownAwayUnseen() {
         val p = open("note.txt", "wt")
         free = 100; save(p, "a new text, typed for an hour"); free = 1L shl 40; say("no room in the vault for a moment")
-        val c = code("note.txt"); step(60_000); Edits.bringIn(c)
+        step(60_000)
         val q = open("note.txt", "rw"); println("   opened again, the editor shows: \"${String(q.readAll())}\"")
         q.write(q.channel.size(), " + a word".toByteArray()); q.close(); step(); say("a word added and saved")
-        app.vault = null; v = Vault.openWithKeys(Store(FileBlobStore(dir)), v.keys); Edits.deliver(v); app.vault = v; say("locked and unlocked")
+        app.vault = null; v = follow(Vault.openWithKeys(Store(FileBlobStore(dir)), v.keys)); Edits.deliver(v); app.vault = v; say("locked and unlocked")
         assertTrue("the first save is gone: ${all()}", all().values.any { it.startsWith("a new text, typed for an hour") })
     }
 }

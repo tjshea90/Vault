@@ -7,5 +7,6 @@ import java.io.File
 class VaultApp(val cacheDir: File, val noBackupFilesDir: File) {
     companion object { lateinit var app: VaultApp }
     @Volatile var vault: Vault? = null
+    var onScreen = true
     val main = android.os.Handler(android.os.Looper.getMainLooper())
 }

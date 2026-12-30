@@ -156,12 +156,12 @@ object Edits {
     /** True while any app has a file open to change it, or what it saved is being stored. */
     fun busy(): Boolean = works.isNotEmpty()
 
-    /** Waits until what an app has saved at the address [code] before now is stored, so that what is read next is the new version. */
+    /** Waits until what an app has saved at the address [code] before now is stored (once more, if that didn't work yet), so that what is read next is the new version. */
     fun settle(code: String) {
         if (works.none { it.code == code } || Looper.myLooper() == h.looper || Looper.myLooper() == Looper.getMainLooper()) return
         val done = CountDownLatch(1)
         // Android tells of a closed file on the same thread, before the messages that are due. Twice, as it could look just before this one came.
-        h.post { h.post { done.countDown() } }
+        h.post { h.post { for (w in works) if (w.code == code) guard { retry(w) }; done.countDown() } }
         done.await(WAIT_MS, TimeUnit.MILLISECONDS)
         // One that went to other code of its app is stored a moment after that let it go.
         val end = SystemClock.uptimeMillis() + 4 * DEAD_MS
@@ -208,7 +208,8 @@ object Edits {
         @Volatile var ticking = false
         var notBefore = 0L
         var tries = 0
-        var retrying = false
+        /** It could not be stored, and waits for the next try: the number of that. */
+        var retrying = 0L
         /** The time of the save of it that waits, or waited, for the vault to be opened. */
         @Volatile var putAt = 0L
         /** The disk was full while it was being written. */
@@ -392,7 +393,7 @@ object Edits {
     /** Stores [w] when something in it is new; false when it has to be tried again. */
     private fun keep(w: Work, unfinished: Boolean): Boolean {
         if (w.over || w.spoiled) return true
-        if (w.retrying) return false
+        if (w.retrying != 0L) return false
         val s = w.stamp()
         if (s.size == 0L || s.same(w.stored)) return true
         if (w.turnFor?.same(s) != true) { w.turn = ++turns; w.turnFor = s }
@@ -410,11 +411,18 @@ object Edits {
             log("could not store a save (try ${w.tries + 1})", x)
             if (w.tries++ == 0) tell(if (noRoom(x)) "No room for what you saved. Free some space: Vault keeps trying for 20 minutes." else "What you saved can't be stored yet. Vault keeps trying for 20 minutes.")
             if (w.tries > TRIES) { w.tries = 0; tell("What you saved could not be stored. The file is as it was."); return true }
-            w.retrying = true
-            // Still open somewhere, it goes on being watched; else that was all, and it can end once it is stored.
-            soon(RETRY_MS) { w.retrying = false; if (w.told == w.handed && (w.shut >= w.handed || !w.alive())) end(w) else keep(w, unfinished) }
+            val me = ++turns
+            w.retrying = me
+            soon(RETRY_MS) { if (w.retrying == me) retry(w) }
             return false
         }
+    }
+
+    private fun retry(w: Work) {
+        if (w.retrying == 0L) return
+        w.retrying = 0L
+        // Still open somewhere, it goes on being watched; else that was all, and it can end once it is stored.
+        if (w.told == w.handed && (w.shut >= w.handed || !w.alive())) end(w) else keep(w, w.starved || w.cut == true)
     }
 
     private fun noRoom(x: Throwable): Boolean =

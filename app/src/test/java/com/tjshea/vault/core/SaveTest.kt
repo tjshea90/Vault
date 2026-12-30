@@ -231,7 +231,10 @@ class SaveTest {
         val w = again()
         assertEquals(listOf(false, true), box.deliver(w).map { it.beside })
         assertEquals("second", text("note.txt", w)); assertEquals("thi", text("note (unfinished save).txt", w))
-        put(a, "old", 4_000); box.superseded(a); assertEquals(0, box.waiting().size); assertNull(box.waiting(a))
+        put(a, "old", 4_000); assertEquals(0, box.waiting().count { it.beside })
+        // A newer one stored in the open vault: the one that waited is not wanted any more.
+        box.store(w, a, 6, 5_000) { ByteArrayInputStream("newest".toByteArray()) }
+        assertEquals(0, box.waiting().size); assertNull(box.waiting(a)); assertEquals("newest", text("note.txt", w))
     }
 
     @Test fun aFileKeepsItsAddress_whenItIsSavedAgainAndAgain() {

@@ -613,7 +613,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
      */
     fun importStream(
         dir: String, name: String, input: InputStream, expectedSize: Long, modified: Long,
-        progress: (Int) -> Unit = {}, cancelled: () -> Boolean = { false }, into: Box? = null,
+        progress: (Int) -> Unit = {}, cancelled: () -> Boolean = { false }, into: Box? = null, blob: String = newBlobName(),
     ): Entry {
         val free = store.freeSpace()
         if (free >= 0 && expectedSize >= 0 && free < expectedSize + BlobFooter.SIZE + SPACE_MARGIN) {
@@ -624,10 +624,10 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
         if (box != null) boxes.checkReady(box)
         val path = reservePath(dir, name)
         try {
-            val e = if (box == null) writeBlob(path, input, expectedSize, modified, progress, cancelled)
+            val e = if (box == null) writeBlob(path, input, expectedSize, modified, progress, cancelled, blob)
             else {
                 val k = boxes.take(box)
-                try { boxes.write(box, k, path, false, input, expectedSize, modified, BoxWork({}, progress, cancelled)) } finally { k.wipe() }
+                try { boxes.write(box, k, path, false, input, expectedSize, modified, BoxWork({}, progress, cancelled), blob) } finally { k.wipe() }
             }
             put(e)
             changed()
@@ -654,10 +654,10 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
 
     /**
      * What a save from another app belongs to: the stored file it was opened from ([blob]), where that was, and how it looked.
-     * [box]: the encrypted folder it is in; a save meant for that never goes anywhere else. [before]: the stored file that [blob] was
-     * about to take the place of when this was noted; the one that counts when [blob] never got there.
+     * [box]: the encrypted folder it is in; a save meant for that never goes anywhere else. [next]: the name a new version was given before it
+     * was stored; when there is a file of that name, that version got in, and it counts.
      */
-    class Origin(val blob: String, val path: String, val size: Long, val modified: Long, val box: Box? = null, val before: String = "")
+    class Origin(val blob: String, val path: String, val size: Long, val modified: Long, val box: Box? = null, val next: String = "")
 
     /** While its new version was being written the file was stored anew somewhere else, or deleted: to be looked up again. */
     class ElsewhereException : IOException("The file was moved or deleted meanwhile")
@@ -667,41 +667,42 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
      * very same content stored anew (by the upkeep, or because its folder was encrypted): never another file that got its name.
      */
     fun find(o: Origin): Entry? = synchronized(lock) {
-        byPath.values.firstOrNull { it.blob == o.blob && !it.isDir }
-            ?: (if (o.before.isEmpty()) null else byPath.values.firstOrNull { it.blob == o.before && !it.isDir })
+        (if (o.next.isEmpty()) null else byPath.values.firstOrNull { it.blob == o.next && !it.isDir })
+            ?: byPath.values.firstOrNull { it.blob == o.blob && !it.isDir }
             ?: byPath[o.path]?.takeIf { !it.isDir && it.blob != null && it.size == o.size && it.modified == o.modified }
     }
 
     /**
      * Stores what another app saved into the file [o], all [size] bytes of [input]: the new version is written, synced and
-     * read back before the old one goes. A file that was deleted or moved out before comes back where it was. [ready] gets the old
-     * and the new version when both are on the disk and the new one is about to take over: whatever has to lead to the new one is
-     * changed there (an error there keeps the old one, and the new one goes). An [ElsewhereException] when the file went elsewhere in the meantime.
+     * read back before the old one goes. A file that was deleted or moved out before comes back where it was. The new version is
+     * stored under the name [blob]; [ready] is called when it is on the disk, just before it takes over (an error there keeps the old one, and
+     * the new one goes). An [ElsewhereException] when the file went elsewhere in the meantime.
      */
-    fun save(o: Origin, input: InputStream, size: Long, modified: Long, cancelled: () -> Boolean = { false }, ready: ((Entry, Entry) -> Unit)? = null): Entry {
-        val old = find(o) ?: return importStream(parentOf(o.path), o.path.substringAfterLast('/'), input, size, modified, {}, cancelled, o.box)
-        return replace(old, input, size, modified, {}, cancelled, ready)
+    fun save(o: Origin, input: InputStream, size: Long, modified: Long, blob: String = newBlobName(), ready: () -> Unit = {}): Entry {
+        val old = find(o) ?: return importStream(parentOf(o.path), o.path.substringAfterLast('/'), input, size, modified, into = o.box, blob = blob)
+        return replace(old, input, size, modified, {}, { false }, blob, ready)
     }
 
     private fun replace(
-        old: Entry, input: InputStream, size: Long, modified: Long, progress: (Int) -> Unit, cancelled: () -> Boolean, ready: ((Entry, Entry) -> Unit)? = null,
+        old: Entry, input: InputStream, size: Long, modified: Long, progress: (Int) -> Unit, cancelled: () -> Boolean,
+        blob: String = newBlobName(), ready: (() -> Unit)? = null,
     ): Entry {
         // In an encrypted folder the new version is encrypted too, also when the old one was not yet.
         val box = old.box ?: boxes.over(old.path)?.takeIf { !it.turningOff }
         if (box == null) {
             needRoom(maxOf(0, size), old.name)
-            return swapIn(old, storeSurely { writeBlob(old.path, input, size, modified, progress, cancelled) }, null, ready)
+            return swapIn(old, storeSurely { writeBlob(old.path, input, size, modified, progress, cancelled, blob) }, null, ready)
         }
         val k = boxes.take(box)
         try {
-            return swapIn(old, boxes.write(box, k, old.path, false, input, size, modified, BoxWork({}, progress, cancelled)), k, ready)
+            return swapIn(old, boxes.write(box, k, old.path, false, input, size, modified, BoxWork({}, progress, cancelled), blob), k, ready)
         } finally {
             k.wipe()
         }
     }
 
     /** The index shows [new] in the place of [old], in one step, and only then the stored file of [old] goes. */
-    private fun swapIn(old: Entry, new: Entry, k: BoxKeys?, ready: ((Entry, Entry) -> Unit)?): Entry {
+    private fun swapIn(old: Entry, new: Entry, k: BoxKeys?, ready: (() -> Unit)?): Entry {
         fun drop(e: Entry) { if (e.box != null) boxes.drop(e.box, e.blob!!) else runCatching { store.delete(e.blob!!) } }
         val now = synchronized(opLock) {
             // Its encrypted folder was locked in this moment: nothing in it may be changed now. The old version stays.
@@ -714,7 +715,7 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
                 if (cur == null && ready != null) throw ElsewhereException()
                 val to = cur?.path ?: reservePath(new.parent, new.name).also { free = it }
                 val e = if (to == new.path) new else if (new.box != null) boxes.setPath(new.box, k!!, new, to) else repoint(new, to)
-                if (cur != null) ready?.invoke(cur, e)
+                if (cur != null) ready?.invoke()
                 synchronized(lock) {
                     if (cur != null) byPath.remove(cur.path)
                     boxes.place(e)
@@ -744,9 +745,9 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
 
     internal fun writeBlob(
         path: String, input: InputStream, expectedSize: Long, modified: Long,
-        progress: (Int) -> Unit, cancelled: () -> Boolean,
+        progress: (Int) -> Unit, cancelled: () -> Boolean, blob: String = newBlobName(),
     ): Entry {
-        val w = writeTemp(path, input, expectedSize, modified, progress, cancelled)
+        val w = writeTemp(path, input, expectedSize, modified, progress, cancelled, blob)
         try {
             finish(w.tmp, w.blob, path.substringAfterLast('/'))
         } catch (t: Throwable) {
@@ -766,10 +767,9 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
      */
     private fun writeTemp(
         path: String, input: InputStream, expectedSize: Long, modified: Long,
-        progress: (Int) -> Unit, cancelled: () -> Boolean,
+        progress: (Int) -> Unit, cancelled: () -> Boolean, blob: String = newBlobName(),
     ): Written {
         val name = path.substringAfterLast('/')
-        val blob = newBlobName()
         val tmp = BlobStore.TEMP_PREFIX + blob
         var created = false
         try {
