@@ -175,7 +175,7 @@ object Edits {
     fun before(code: String, content: Boolean) {
         val v = app.vault ?: return
         if (saves.waiting(code) == null || Looper.myLooper() == h.looper || Looper.myLooper() == Looper.getMainLooper()) return
-        deliver(v, code)
+        deliver(v, code, now = content)
         if (content) synchronized(STORE) { if (saves.origin(v, code) != null) saves.olderGiven(code) }
     }
 
@@ -204,6 +204,8 @@ object Edits {
         @Volatile var over = false; private set
         /** How it was when it was last stored (or handed over). */
         @Volatile var stored = Stamp(0, 0, 0)
+        /** Its present content is in it, and what is written from here on is the other app's. */
+        @Volatile private var filled = whole
         @Volatile var touched = 0L
         @Volatile var ticking = false
         var notBefore = 0L
@@ -249,11 +251,14 @@ object Edits {
 
         /** The other app wrote something. On the thread of Android's file watcher. */
         private fun written() {
+            if (!filled) return
             if (!starved && full()) starved = true
             if (whole) return
+            // It can be done with by now, and closed. Or this is a late word of [fill].
+            val s = runCatching { stamp() }.getOrNull() ?: return
+            if (s.same(stored)) return
             begun()
-            // It can be done with by now, and closed.
-            if (!anew && runCatching { stamp().size < stored.size }.getOrDefault(false)) anew = true
+            if (s.size < stored.size) anew = true
             touched = SystemClock.uptimeMillis()
             if (!ticking) { ticking = true; soon(IDLE_MS) { tick(this) } }
         }
@@ -293,6 +298,7 @@ object Edits {
             if (!self.setLastModified(1_000_000_000_000L)) Thread.sleep(20)
             stored = stamp()
             if (stored.size != e.size) throw IOException("The working copy is not whole")
+            filled = true
         }
 
         fun stamp(): Stamp = Os.fstat(own.fileDescriptor).let { Stamp(it.st_size, it.st_mtim.tv_sec, it.st_mtim.tv_nsec) }
