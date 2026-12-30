@@ -165,8 +165,8 @@ object DefaultApps {
         val general = g.types[0].first.takeIf { it.endsWith("*") || g == Group.TEXT || g == Group.OTHER }
         val x = Files.knownExt(e.name)
         val type = listOfNotNull(typeOf(e.name), general).firstOrNull { takes(a, c, it, x) } ?: return false
-        // The same screen may be the one to edit with: then it is asked for that, and keeps its card in the recent apps.
-        val i = intentFor(e, type, edit = g.edit && g.look && takes(a, c, type, x, Intent.ACTION_EDIT))?.setComponent(c) ?: return true
+        // To look at it, also where that screen can edit (it may save all the same): only "Open with" asks for a screen to change a picture or a PDF.
+        val i = intentFor(e, type)?.setComponent(c) ?: return true
         VaultApp.app.externalLaunch = true
         return try {
             a.startActivity(i)
@@ -182,11 +182,11 @@ object DefaultApps {
     private class App(val component: String, val name: String, val icon: Drawable?)
 
     /** To look apps up by: an address like the ones [VaultProvider.addressFor] makes, with the ending [ext]. */
-    private fun view(type: String, ext: String, action: String = Intent.ACTION_VIEW) = Intent(action)
+    private fun view(type: String, ext: String) = Intent(Intent.ACTION_VIEW)
         .setDataAndType(Uri.parse("content://${VaultProvider.AUTHORITY}/document/o%3A0" + if (ext.isEmpty()) "" else ".$ext"), type)
 
-    private fun takes(a: Activity, c: ComponentName, type: String, ext: String, action: String = Intent.ACTION_VIEW): Boolean = runCatching {
-        a.packageManager.queryIntentActivities(view(type, ext, action).setPackage(c.packageName), 0).any { it.activityInfo.name == c.className }
+    private fun takes(a: Activity, c: ComponentName, type: String, ext: String): Boolean = runCatching {
+        a.packageManager.queryIntentActivities(view(type, ext).setPackage(c.packageName), 0).any { it.activityInfo.name == c.className }
     }.getOrDefault(false)
 
     private fun installed(a: Activity, choice: String): Boolean = runCatching {

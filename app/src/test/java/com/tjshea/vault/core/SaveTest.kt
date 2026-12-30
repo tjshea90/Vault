@@ -54,7 +54,7 @@ class SaveCutTest : BoxCutBase() {
             val v = Vault.openWithKeys(CutStore(base.copy()), keys).also { it.unlock() }
             val c = codeFor(v, v.entry(path)!!)
             note(v, c, v.entry(path)!!)
-            put(c, ByteArrayInputStream(new), new.size.toLong(), 77_000, unfinished)
+            put(c, ByteArrayInputStream(new), new.size.toLong(), 77_000, if (unfinished) SaveBox.Kind.UNFINISHED else SaveBox.Kind.WHOLE)
         }
         val now = File(tmp.root, "now-$what")
         var fresh = true
@@ -63,7 +63,7 @@ class SaveCutTest : BoxCutBase() {
             var why: Throwable? = null
             SaveBox(now).run { deliver(v) { _, t -> why = t }; if (why != null) { assertEquals("still waiting after $why", 1, waiting().size); throw why!! } }
         }
-        val beside = childPath(parentOf(path), Vault.unfinishedName(path.substringAfterLast('/')))
+        val beside = childPath(parentOf(path), Vault.besideName(path.substringAfterLast('/')))
         val v = Vault.openWithKeys(CutStore(base.copy()), keys).also { it.unlock() }
         put(v)
         val end = if (unfinished) files + (beside to new) else files + (path to new)
@@ -106,7 +106,7 @@ class SaveTest {
     private fun stored() = File(dir, BlobStore.DATA_DIR).list()!!.filter { !it.startsWith(".nomedia") }
     private val all = listOf("Docs/letter.docx", "Docs/other.txt", "Private/Sub/deep.txt", "Private/secret.txt", "note.txt")
     private fun giveOut(path: String, x: Vault = v): String = x.entry(path)!!.let { e -> box.codeFor(x, e).also { box.note(x, it, e) } }
-    private fun put(c: String, text: String, time: Long = 5_000, unfinished: Boolean = false) = box.put(c, ByteArrayInputStream(text.toByteArray()), text.toByteArray().size.toLong(), time, unfinished)
+    private fun put(c: String, text: String, time: Long = 5_000, unfinished: Boolean = false) = box.put(c, ByteArrayInputStream(text.toByteArray()), text.toByteArray().size.toLong(), time, if (unfinished) SaveBox.Kind.UNFINISHED else SaveBox.Kind.WHOLE)
     private fun fails(what: String, f: () -> Unit) { try { f() } catch (e: IOException) { return }; fail(what) }
 
     // ------------------------------------------------------------ into the open vault
@@ -197,7 +197,7 @@ class SaveTest {
         assertEquals("two", text("Docs/letter.docx")); assertEquals("half", text("Docs/letter (unfinished save).docx"))
         assertEquals("Private/secret (unfinished save).txt", v.saveBeside(v.originOf("Private/secret.txt"), ByteArrayInputStream("half".toByteArray()), 4, 1).path)
         assertNotNull(v.entry("Private/secret (unfinished save).txt")!!.box)
-        assertEquals("a (unfinished save)", Vault.unfinishedName("a")); assertEquals(".hidden (unfinished save)", Vault.unfinishedName(".hidden"))
+        assertEquals("a (unfinished save)", Vault.besideName("a")); assertEquals(".hidden (unfinished save)", Vault.besideName(".hidden"))
     }
 
     // ------------------------------------------------------------ while locked
@@ -229,7 +229,7 @@ class SaveTest {
         put(a, "first", 1_000); put(a, "second", 2_000); put(a, "thi", 3_000, unfinished = true)
         assertEquals(2, box.waiting().size); assertEquals(6, box.waiting(a)!!.size)
         val w = again()
-        assertEquals(listOf(false, true), box.deliver(w).map { it.unfinished })
+        assertEquals(listOf(false, true), box.deliver(w).map { it.beside })
         assertEquals("second", text("note.txt", w)); assertEquals("thi", text("note (unfinished save).txt", w))
         put(a, "old", 4_000); box.superseded(a); assertEquals(0, box.waiting().size); assertNull(box.waiting(a))
     }

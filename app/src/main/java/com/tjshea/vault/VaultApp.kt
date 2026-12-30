@@ -88,10 +88,18 @@ class VaultApp : Application() {
     private val askedOnly = Runnable { if (VaultProvider.openReads() == 0) externalLaunch = false }
     private val saveRunnable = Runnable { vault?.let { v -> io.execute { saveCache(v) } } }
 
-    override fun onCreate() {
-        super.onCreate()
+    /**
+     * Before [onCreate]: when an app saves a file while Vault is not running, Android starts Vault for it and lets [VaultProvider]
+     * answer already then.
+     */
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
         app = this
         settings = Settings(this)
+    }
+
+    override fun onCreate() {
+        super.onCreate()
         // Before the vault can be opened (that waits for this thread): what an app that was killed could not clean up.
         io.execute { Traces.sweep(this); Traces.removeParts(this); Edits.tidy() }
         registerReceiver(object : BroadcastReceiver() {
@@ -137,6 +145,7 @@ class VaultApp : Application() {
             main.removeCallbacks(changedRunnable)
             main.postDelayed(changedRunnable, 250)
         }
+        v.onStoredAnew = { old, new -> Edits.follow(v, old, new) }
         vault = v
         VaultProvider.notifyRoots(this)
         // Also what was saved in the last moment before this, when [Unlock] had looked already.
@@ -218,6 +227,7 @@ class VaultApp : Application() {
         Thumbs.wipe()
         ImportActivity.forgetThumbs()
         ViewerActivity.forgetNames()
+        Edits.hush()
         val given = VaultProvider.closeOpened()
         io.execute {
             Traces.sweep(this)

@@ -75,7 +75,8 @@ class VaultProvider : DocumentsProvider() {
             val code = Edits.saves.codeFor(v, e)
             val ext = Files.knownExt(e.name)
             val id = OPENED + code + if (ext.isEmpty()) "" else ".$ext"
-            opened[id] = Given(e.path, e.box, edit || opened[id]?.edit == true)
+            // One that was opened to be changed before stays that, also when it is only looked at now: that app may still have it.
+            opened[id] = Given(e.path, e.box, edit || opened[id]?.edit == true || Edits.saves.has(code))
             if (edit) Edits.expect(v, code, e)
             return DocumentsContract.buildDocumentUri(AUTHORITY, id)
         }
@@ -145,7 +146,7 @@ class VaultProvider : DocumentsProvider() {
         if (id.startsWith(OPENED)) {
             // A file that may be changed is known by its note, wherever it was moved and after each save; also once Vault was locked and opened again.
             val o = Edits.saves.origin(v, codeOf(id))
-            val e = if (o != null) v.find(o) else opened[id]?.let { g -> v.entry(g.path)?.takeIf { it.box === g.box } }
+            val e = if (o != null) v.find(o)?.takeIf { it.box === o.box } else opened[id]?.let { g -> v.entry(g.path)?.takeIf { it.box === g.box } }
             return e ?: throw FileNotFoundException("Not open any more")
         }
         val p = plainPath(v, id)
@@ -221,10 +222,18 @@ class VaultProvider : DocumentsProvider() {
     private fun mayChange(id: String) = id.startsWith(OPENED) && (Edits.saves.has(codeOf(id)) || opened[id]?.edit == true)
 
     /** Waits until what another app has just saved to [id] is stored: it reads the file, or asks for its size, right after that. */
-    private fun settle(id: String) { if (id.startsWith(OPENED)) Edits.settle(codeOf(id)) else if (Edits.busy()) VaultApp.app.vault?.let { v -> runCatching { entryOf(v, id) }.getOrNull()?.takeIf { !it.isDir }?.let { Edits.settle(Edits.saves.codeFor(v, it)) } } }
+    private fun settle(id: String, content: Boolean = false) {
+        if (!Edits.busy() && Edits.saves.nothingWaits()) return
+        val code = codeFor(id) ?: return
+        Edits.settle(code)
+        Edits.before(code, content)
+    }
 
     /** The entry of [id], or null when it is a file that may be changed and Vault (or its encrypted folder) is locked: then it can still be saved. */
     private fun entryIfOpen(id: String): Entry? = try { entryOf(vault(), id) } catch (x: FileNotFoundException) { if (mayChange(id)) null else throw x }
+
+    /** The code of the address of the file [id]; null for what is none, or when it is not known now. */
+    private fun codeFor(id: String): String? = if (id.startsWith(OPENED)) codeOf(id) else VaultApp.app.vault?.let { v -> runCatching { entryOf(v, id)?.takeIf { !it.isDir }?.let { Edits.saves.codeFor(v, it) } }.getOrNull() }
 
     override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor {
         settle(documentId)
@@ -269,7 +278,8 @@ class VaultProvider : DocumentsProvider() {
     }
 
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
-        settle(documentId)
+        // Every mode but these gives the app what is in the file.
+        settle(documentId, content = mode != "w" && 't' !in mode)
         val change = mayChange(documentId)
         if (mode != "r" && documentId.startsWith(OPENED)) {
             if (!change) throw FileNotFoundException("This file was opened only to be read")

@@ -523,7 +523,8 @@ class Boxes internal constructor(private val v: Vault) {
     /** With the lock held: puts the files of [box] ([names], paths inside it) and what was hidden under it into the index. */
     private fun enter(box: Box, names: List<Entry>) {
         box.stale.clear()
-        for (n in names.sortedBy { it.path.length }) {
+        // Of two files of one name the later one gets it (a save that was cut off before the old version went).
+        for (n in names.sortedWith(compareBy<Entry> { it.path.length }.thenByDescending { it.modified })) {
             val want = childPath(box.path, n.path)
             var p = want
             var i = 2
@@ -820,6 +821,7 @@ class Boxes internal constructor(private val v: Vault) {
             new.box?.let { drop(it, new.blob!!) } ?: v.store.delete(new.blob!!)
             return@synchronized
         }
+        v.storedAnew(old, new)
         val gone = old.box?.let { drop(it, old.blob!!) } ?: v.store.delete(old.blob!!)
         // It could not be deleted: it is a second copy now, looked at again the next time.
         if (!gone) synchronized(v.lock) {
