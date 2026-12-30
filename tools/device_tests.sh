@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Runs the on-device test classes one at a time on the emulator (CI). A class that hangs is stopped after
 # 4 minutes, and the app's threads are printed so the hang can be found. Exits non-zero on any failure.
+# Only some of them: name the classes, "device_tests.sh EditTest FileStoreTest".
 set -u
 PKG=com.tjshea.vault
 fail=0
-for C in OnDeviceTest SafStoreTest TapToOpenTest CleanCloseTest EncryptedFoldersTest FileStoreTest DataSafetyDeviceTest; do
+[ $# -gt 0 ] || set -- OnDeviceTest SafStoreTest TapToOpenTest CleanCloseTest EncryptedFoldersTest FileStoreTest DataSafetyDeviceTest EditTest
+for C in "$@"; do
   echo "::group::$C"
   if [ "$C" = FileStoreTest ]; then
     # Direct storage access, as Tj allows it on the tablet (asked once by the app).
@@ -25,6 +27,7 @@ for C in OnDeviceTest SafStoreTest TapToOpenTest CleanCloseTest EncryptedFolders
     adb shell am force-stop $PKG
     fail=1
   elif ! echo "$out" | grep -q "^OK ("; then
+    adb logcat -d -s TestEditor VaultSpeed | tail -80
     echo "::error::$C failed"
     adb logcat -d -t 400 | grep -iE "AndroidRuntime|TestRunner" | tail -80
     echo "--- app log ---"

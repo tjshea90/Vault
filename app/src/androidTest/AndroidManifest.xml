@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The test app also plays "another app that opens videos" (TestPlayerActivity), in its own process and package. -->
+<!-- The test app also plays "another app that opens videos" (TestPlayerActivity) and "an editor" (TestEditorActivity), in its own process and package. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
         <activity
@@ -11,6 +11,19 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" android:mimeType="video/*" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name="com.tjshea.vault.TestEditorActivity"
+            android:exported="true"
+            android:label="Test editor"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:mimeType="text/plain" />
+                <data android:scheme="content" android:mimeType="image/png" />
             </intent-filter>
         </activity>
     </application>

@@ -48,19 +48,21 @@ class DataSafetyDeviceTest {
         while (!ok() && System.currentTimeMillis() < end) Thread.sleep(100)
     }
 
-    /** "rw" and "a" are refused: treating them as a full replace cut files down to what the other app wrote. */
-    @Test fun otherApps_cannotOpenAFileForPartialWrites() {
+    /** "rw" and "wa" change only what is written: treated as a full replace they would cut a file down to that (refused until 1.4.0). */
+    @Test fun otherApps_changeOnlyWhatTheyWrite() {
         val v = openVault()
         val data = Random(1).nextBytes(200_000)
         v.importStream("", "doc.bin", ByteArrayInputStream(data), data.size.toLong(), 0)
         for (mode in listOf("rw", "wa", "rwt")) {
-            try {
-                ctx.contentResolver.openFileDescriptor(VaultProvider.uriOf("doc.bin"), mode)?.close()
-                fail("mode $mode was accepted")
-            } catch (_: Exception) {}
+            ctx.contentResolver.openFileDescriptor(VaultProvider.uriOf("doc.bin"), mode)!!.close()
+            Thread.sleep(300)
+            assertArrayEquals("opened with $mode and closed", data, v.content("doc.bin"))
         }
-        Thread.sleep(500)
-        assertArrayEquals(data, v.content("doc.bin"))
+        ctx.contentResolver.openFileDescriptor(VaultProvider.uriOf("doc.bin"), "rw")!!.use { android.system.Os.pwrite(it.fileDescriptor, ByteArray(10), 0, 10, 100_000) }
+        ctx.contentResolver.openFileDescriptor(VaultProvider.uriOf("doc.bin"), "wa")!!.use { android.system.Os.write(it.fileDescriptor, byteArrayOf(1, 2, 3), 0, 3) }
+        val want = data.copyOf().also { it.fill(0, 100_000, 100_010) } + byteArrayOf(1, 2, 3)
+        waitFor(10_000) { v.entry("doc.bin")?.size == want.size.toLong() }
+        assertArrayEquals(want, v.content("doc.bin"))
     }
 
     /** An app that opens a file to save and writes nothing (or gives up) never empties it. */
