@@ -4,9 +4,11 @@ Tj's order: see `HANDOFF.md` (2026-12-30). This file: facts, design, decisions, 
 
 ## Steps (the first open one is the exact next step)
 - [x] Work branch `claude/vault-edit-and-save-o0brx1` from `main` cfa2c3a; whole save path read; this design
-- [ ] Core: `Vault.save` (replace a file's content safely, also in an encrypted folder), `core/SaveBox.kt` (saves kept while locked), JVM tests with cuts
-- [ ] App: `Edits.kt` (working copies, storing back), provider, open/edit intents, viewer shows the new version, lock and unlock
-- [ ] Device tests with a stand-in editor in another process (`EditTest`), end-to-end part `edit` with real editors
+- [x] Core: `Vault.save` (replace a file's content safely, also in an encrypted folder), `core/SaveBox.kt` (saves kept while locked), JVM tests with cuts (`SaveTest.kt`)
+- [x] App: `Edits.kt` (working copies, storing back), provider, open/edit intents, viewer shows the new version, lock and unlock
+- [ ] Device tests with a stand-in editor in another process (`EditTest`, `TestEditorActivity`): written; run them with
+      `gh api -X POST repos/tjshea90/Vault/actions/workflows/build.yml/dispatches -f ref=<branch> -f 'inputs[tests]=EditTest DataSafetyDeviceTest'` (and `-f 'inputs[api]=36'`)
+- [ ] End-to-end part `edit` with real editors (`tools/clean_close/e2e.py`), with kills, and updated from v1.3.0
 - [ ] Independent review of the save path (data loss) and of the app side (lock, traces, permissions); findings checked and fixed
 - [ ] Compare with 1.3.0: start, open, memory, idle; all older tests green on Android 10 and 16
 - [ ] README, CLAUDE.md, CHECKPOINT, HANDOFF; merge to `main`; release 1.4.0; check that it installs over 1.3.0
@@ -50,8 +52,19 @@ Reading stays as it was: straight from the vault, nothing written.
 
 **Which files:** all but films, music and e-books, which stay read only: they are looked at, and nothing about how they open changes. Pictures and PDFs can be edited.
 **"Open with"** lists the apps that edit (`ACTION_EDIT`) beside those that show, in Android's own list (`EXTRA_ALTERNATE_INTENTS`).
-**Recent apps:** an app that edits must keep its card, because Android ends a task that is left out of the list as soon as Tj presses Home, with everything typed in it. So PDFs in another app keep a card now, like documents; an app
-that only shows a picture still has none.
+**Recent apps:** an app that edits must keep its card, because Android ends a task that is left out of the list as soon as Tj presses Home, with everything typed in it. So for pictures and PDFs an app's editing screen (`ACTION_EDIT`)
+keeps its card, and one that only shows them (`ACTION_VIEW`) has none, as since 1.2.0 (Tj wants no traces there). Documents and text kept theirs before already.
+
+### Settled while building
+- The file handed over is made in `cacheDir`, its name removed at once, and from then on reached as `/proc/self/fd/N` (opened again for each app, watched by a `FileObserver`). Its date is set to 2001 after the old content is in it, because Android's file
+  clock is up to 10 ms coarse and a change right after that could look like none.
+- A file keeps its address ("o:" code) through saves: `SaveBox.codeFor` looks for a small file under the code its new stored file would have. Otherwise an editor that still has it open and one opened later would not know of each other, and
+  the first one's next save would come in as "name (2)".
+- In place and still open: stored after 5 s of quiet, but not while it is shorter than it was last stored (it may be in the middle of being written anew); then only at a clean close.
+- An app changing a file in place whose file was saved by another app meanwhile: its version goes next to the file at the end, never over the other's.
+- Order after a save: old waiting save removed, then the note, so that a kill in between can never put an older save over a newer one.
+- `d:` addresses (Android's picker): new, empty and very big files still come through the pipe as before 1.4.0; everything else through a working copy.
+- Android's own "just once / always" list for documents stays as it was; only Vault's "Open with" list has the editing apps added.
 
 ## Thrown away
 - Everything through the proxy bridge with the changes kept in memory: no `ftruncate`, breaks when Vault's process goes.
