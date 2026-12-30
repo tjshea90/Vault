@@ -90,7 +90,8 @@ class EditTest {
     private fun all(x: Vault = v) = x.descendants("").filter { !it.isDir }.associate { it.path to text(it.path, x) }
     private fun stored() = File(dir, BlobStore.DATA_DIR).list()!!.size
 
-    private var n = 0
+    /** The number of an order: never the same twice, as the log may still hold what was said in the test before. */
+    private companion object { var n = (System.currentTimeMillis() % 1_000_000).toInt() * 100 }
     /** Gives the editor an order; [path] hands it a file first. Returns the number of the order. */
     private fun order(how: String, text: String = "", path: String? = null, at: Int = 0, cut: Int = -1): Int {
         n++
@@ -103,7 +104,7 @@ class EditTest {
     /** What the editor said when it was done with order [k]. */
     private fun answer(k: Int): String {
         var l: String? = null
-        waitFor("the editor's answer to order $k", 40) { l = sh("logcat -d -s TestEditor").lineSequence().firstOrNull { " end $k " in it || ": end $k " in it }; l != null }
+        waitFor("the editor's answer to order $k", 40) { l = sh("logcat -d -s TestEditor").lineSequence().firstOrNull { " end $k " in it }; l != null }
         return l!!.substringAfter("end $k ").substringAfter(' ')
     }
     private fun edit(how: String, text: String = "", path: String? = null, at: Int = 0, cut: Int = -1) = answer(order(how, text, path, at, cut))
@@ -185,14 +186,17 @@ class EditTest {
     @Test fun anAppThatEndsInTheMiddle_neverHarmsTheFile() {
         for ((i, path) in listOf(note, secret).withIndex()) {
             val beside = path.replace(".txt", " (unfinished save).txt")
-            order("crash", "half of it", path)
+            // Read first: Android starts an app anew, with the same order, when it ends before its screen was there.
+            edit("read", path = path)
+            order("crash", "half of it")
             waitFor("what was written, next to the file") { v.entry(beside) != null }
             assertEquals("half of it", text(beside)); assertEquals(old, text(path))
             // The same in place, cut in half.
-            order("crash", "XX", path, at = 1, cut = 5)
+            edit("read", path = path)
+            order("crash", "XX", at = 1, cut = 5)
             val second = beside.replace(".txt", " (2).txt")
             waitFor("the second one") { v.entry(second) != null }
-            assertEquals("TXXq", text(second).replace("u", "").replace(" ", "").take(4)); assertEquals(old, text(path))
+            assertEquals("TXX q", text(second)); assertEquals(old, text(path))
             assertEquals(3 + 2 * (i + 1), all().size)
         }
         waitFor("the working files to go") { !Edits.busy() }
@@ -247,7 +251,7 @@ class EditTest {
         waitFor("the save to begin") { Edits.busy() }
         Thread.sleep(500)
         lock()
-        assertEquals("ok ", answer(k) + " ".takeIf { answer(k) == "ok" }.orEmpty())
+        answer(k).let { assertTrue(it, it.startsWith("ok")) }
         waitFor("the save to be kept") { Edits.saves.waiting().size == 1 }
         reopen()
         assertEquals("first half second half", text(note))

@@ -23,7 +23,8 @@ permissions:
   contents: write
 
 concurrency:
-  group: build-${{ github.ref }}
+  # On main one run at a time; elsewhere runs for other test classes or another Android go side by side.
+  group: build-${{ github.ref }}${{ github.ref != 'refs/heads/main' && format('-{0}-{1}', inputs.api, inputs.tests) || '' }}
   cancel-in-progress: true
 
 jobs:
