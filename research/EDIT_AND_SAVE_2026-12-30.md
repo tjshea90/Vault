@@ -9,6 +9,7 @@ Tj's order: see `HANDOFF.md` (2026-12-30). This file: facts, design, decisions, 
 - [ ] Device tests with a stand-in editor in another process (`EditTest`, `TestEditorActivity`): written; run them with
       `gh api -X POST repos/tjshea90/Vault/actions/workflows/build.yml/dispatches -f ref=<branch> -f 'inputs[tests]=EditTest DataSafetyDeviceTest'` (and `-f 'inputs[api]=36'`)
 - [ ] End-to-end part `edit` with real editors (`tools/clean_close/e2e.py`), with kills, and updated from v1.3.0
+- [x] Two independent reviews of faaa384 (2026-12-30, 22:20 and 23:10Z): all they wrote is in `research/edit_and_save_reviews/`. **Next: fix what is real in them (list below), then test again.**
 - [ ] Independent review of the save path (data loss) and of the app side (lock, traces, permissions); findings checked and fixed
 - [ ] Compare with 1.3.0: start, open, memory, idle; all older tests green on Android 10 and 16
 - [ ] README, CLAUDE.md, CHECKPOINT, HANDOFF; merge to `main`; release 1.4.0; check that it installs over 1.3.0
