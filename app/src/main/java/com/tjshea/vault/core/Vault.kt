@@ -678,8 +678,8 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
      * stored under the name [blob]; [ready] is called when it is on the disk, just before it takes over (an error there keeps the old one, and
      * the new one goes). An [ElsewhereException] when the file went elsewhere in the meantime.
      */
-    fun save(o: Origin, input: InputStream, size: Long, modified: Long, blob: String = newBlobName(), ready: () -> Unit = {}): Entry {
-        val old = find(o) ?: return importStream(parentOf(o.path), o.path.substringAfterLast('/'), input, size, modified, into = o.box, blob = blob)
+    fun save(o: Origin, input: InputStream, size: Long, modified: Long, blob: String = newBlobName(), there: Boolean = false, ready: () -> Unit = {}): Entry {
+        val old = find(o) ?: if (there) throw ElsewhereException() else return importStream(parentOf(o.path), o.path.substringAfterLast('/'), input, size, modified, into = o.box, blob = blob)
         return replace(old, input, size, modified, {}, { false }, blob, ready)
     }
 
@@ -1518,6 +1518,11 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
         }
         if (!remove) { put(ne); return null }
         return synchronized(opLock) {
+            // Its encrypted folder was locked in this moment: an address another app has for the file could not go with it. It stays where it was.
+            if (f.box?.isOpen == false || ne.box?.isOpen == false) {
+                if (ne.box != null) boxes.drop(ne.box, ne.blob!!) else runCatching { store.delete(ne.blob!!) }
+                throw CancelledException()
+            }
             val saved = synchronized(lock) {
                 byPath[f.path]?.takeIf { it.blob != f.blob && it.blob != null && !it.isDir && byPath.values.none { x -> x.blob == f.blob } }
             }

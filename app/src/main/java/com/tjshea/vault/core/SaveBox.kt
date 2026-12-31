@@ -69,8 +69,11 @@ class SaveBox(dir: File) {
     /** The code of the address for [e]: made with the vault's key (in an encrypted folder with that folder's own), always the same for a file. */
     fun codeFor(v: Vault, e: Entry): String {
         val own = ownCode(v, e)
-        return runCatching { File(notes, own).takeIf { it.isFile && it.length() == (SAME.size + own.length).toLong() }?.readBytes() }.getOrNull()
+        val code = runCatching { File(notes, own).takeIf { it.isFile && it.length() == (SAME.size + own.length).toLong() }?.readBytes() }.getOrNull()
             ?.takeIf { it.copyOf(SAME.size).contentEquals(SAME) }?.let { String(it, SAME.size, own.length, Charsets.US_ASCII) }?.takeIf { has(it) } ?: own
+        // Vault was ended between "the new version is in" and "the old one is gone": both are files now, and the address is the newer one's.
+        val now = if (has(code) && v.entry(e.path)?.blob == e.blob) origin(v, code)?.let { v.find(it) } else null
+        return if (now == null || now.blob == e.blob) code else bytesToHex(hmac(v.keys.enc, "vault-open-older:$own")).take(24)
     }
 
     private fun ownCode(v: Vault, e: Entry): String =
@@ -84,11 +87,17 @@ class SaveBox(dir: File) {
         if (!isCode(code) || e.blob == null) throw IOException("Not a file")
         val old = runCatching { read(code) }.getOrNull()
         val was = if (old == null) null else keyFor(v, old)?.let { k -> try { runCatching { open(code, old, k) }.getOrNull() } finally { Arrays.fill(k, 0) } }
+        // Its folder is only locked: this address is still that of a file in there.
+        if (old != null && was == null && boxOf(v, old)?.isOpen == false) throw BoxLockedException()
         val path = e.box?.let { e.path.substring(it.path.length + 1) } ?: e.path
         if (was != null && was.blob == e.blob && was.path == path && was.size == e.size && was.modified == e.modified && (next.isEmpty() || was.next == next)) {
             File(notes, code).setLastModified(System.currentTimeMillis())
             return
         }
+        // The folder's key before anything slow: it can be locked any moment.
+        val k = noteKey(v, e.box) ?: throw BoxLockedException()
+        val own = ownCode(v, e)
+        val ownNext = if (next.isEmpty()) null else ownCode(v, Entry(next, false, e.path, 0, 0, 0, 0, null, box = e.box))
         val boxId = e.box?.let { hexToBytes(it.id) } ?: ByteArray(0)
         val pub: ByteArray
         val priv: ByteArray
@@ -100,12 +109,11 @@ class SaveBox(dir: File) {
         DataOutputStream(body).run { writeShort(priv.size); write(priv); writeUTF(e.blob); writeUTF(path); writeLong(e.size); writeLong(e.modified); writeUTF(next) }
         // Its length must not tell how long the name is.
         val filled = body.toByteArray().let { it.copyOf((it.size / NOTE_STEP + 1) * NOTE_STEP) }
-        val k = noteKey(v, e.box) ?: throw BoxLockedException()
         val nonce = Rand.bytes(Gcm.NONCE)
         val bytes = try { front.toByteArray() + nonce + Gcm.seal(k, nonce, filled, sealedFor(code, front.toByteArray())) } finally { Arrays.fill(k, 0) }
         // The other addresses first: cut off in between, there is one too many, never one too few.
-        same(ownCode(v, e), code)
-        if (next.isNotEmpty()) same(ownCode(v, Entry(next, false, e.path, 0, 0, 0, 0, null, box = e.box)), code)
+        same(own, code)
+        if (ownNext != null) same(ownNext, code)
         write(code, bytes)
         sync(notes)
     }
@@ -113,7 +121,9 @@ class SaveBox(dir: File) {
     /** The file with the address [own], had it none yet, has the address [code]. */
     private fun same(own: String, code: String) {
         val to = SAME + code.toByteArray(Charsets.US_ASCII)
-        if (own != code && runCatching { File(notes, own).readBytes() }.getOrNull()?.contentEquals(to) != true) write(own, to)
+        val f = File(notes, own)
+        // Never in the place of a note: that is the address of a newer version.
+        if (own != code && !(f.isFile && f.length() != to.size.toLong()) && runCatching { f.readBytes() }.getOrNull()?.contentEquals(to) != true) write(own, to)
     }
 
     /** What the seal of the note of [code] also covers, so that no note can be put in the place of another. */
@@ -197,6 +207,8 @@ class SaveBox(dir: File) {
         val head = front.toByteArray()
         val key = lateKey(once.private, KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(note.publicKey)), stream, code, head)
         late.mkdirs()
+        // Not found out by filling the disk to its last byte, and that again at each try.
+        if (late.usableSpace < BoxFile.storedLength(size) + SPACE_MARGIN) throw NoSpaceException("Not enough free space")
         val tmp = File(late, TEMP + code)
         try {
             val crc = CRC32()
@@ -282,15 +294,18 @@ class SaveBox(dir: File) {
         for (i in 1..9) {
             val name = v.newBlobName()
             // Not while Vault stores the file anew somewhere else, and notes that.
+            var there = false
             val o = synchronized(v.opLock) {
                 (origin(v, code) ?: throw BoxLockedException()).also { o ->
-                    note(v, code, v.find(o) ?: Entry(o.blob, false, o.path, o.size, o.modified, 0, 0, null, box = o.box), name)
+                    val now = v.find(o)
+                    there = now != null
+                    note(v, code, now ?: Entry(o.blob, false, o.path, o.size, o.modified, 0, 0, null, box = o.box), name)
                 }
             }
-            val e = try { v.save(o, input(), size, time, name) { drop() } } catch (x: Vault.ElsewhereException) { continue }
+            val e = try { v.save(o, input(), size, time, name, there) { drop() } } catch (x: Vault.ElsewhereException) { continue }
             drop()
-            // If it can't be: the name noted before leads there as well.
-            runCatching { note(v, code, e) }
+            // If it can't be: the name noted before leads there as well. Not when Vault stored it anew somewhere else since, and noted that.
+            runCatching { synchronized(v.opLock) { if (origin(v, code)?.let { v.find(it) }?.blob == e.blob) note(v, code, e) } }
             return e
         }
         throw IOException("The file is moved again and again")
@@ -437,6 +452,7 @@ class SaveBox(dir: File) {
         private const val BESIDE = ".u"
         private const val MAX_NOTE = 64 * 1024L
         private const val NOTE_STEP = 1024
+        private const val SPACE_MARGIN = 1L shl 20
         private const val MAX_NOTES = 200
         private const val NOTE_AGE_MS = 30L * 24 * 3600 * 1000
         private val CODE = Regex("[0-9a-f]{24}")

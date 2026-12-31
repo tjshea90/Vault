@@ -60,8 +60,8 @@ class VaultProvider : DocumentsProvider() {
         private const val OPENED = "o:"
         /** The files handed out since the vault was opened, by that id. Empty while Vault is locked. */
         private val opened = java.util.concurrent.ConcurrentHashMap<String, Given>()
-        /** Where a handed-out file is, the encrypted folder it is in, and whether the other app may change it. */
-        private class Given(val path: String, val box: Box?, val edit: Boolean)
+        /** Which file was handed out (never another one that has its name now), the encrypted folder it is in, and whether the other app may change it. */
+        private class Given(val file: Vault.Origin, val edit: Boolean)
 
         private fun codeOf(id: String) = id.removePrefix(OPENED).substringBefore('.')
 
@@ -76,7 +76,7 @@ class VaultProvider : DocumentsProvider() {
             val ext = Files.knownExt(e.name)
             val id = OPENED + code + if (ext.isEmpty()) "" else ".$ext"
             // One that was opened to be changed before stays that, also when it is only looked at now: that app may still have it.
-            opened[id] = Given(e.path, e.box, edit || opened[id]?.edit == true || Edits.saves.has(code))
+            opened[id] = Given(Vault.Origin(e.blob ?: "", e.path, e.size, e.modified, e.box), edit || opened[id]?.edit == true || Edits.saves.has(code))
             if (edit) Edits.expect(v, code, e)
             return DocumentsContract.buildDocumentUri(AUTHORITY, id)
         }
@@ -87,7 +87,7 @@ class VaultProvider : DocumentsProvider() {
          * be able to save, or what was typed is lost.
          */
         fun closeOpened(box: Box? = null): List<Uri> {
-            val ids = opened.filter { box == null || it.value.box === box }
+            val ids = opened.filter { box == null || it.value.file.box === box }
             for (i in ids.keys) opened.remove(i)
             return ids.filter { !it.value.edit }.map { DocumentsContract.buildDocumentUri(AUTHORITY, it.key) }
         }
@@ -146,7 +146,7 @@ class VaultProvider : DocumentsProvider() {
         if (id.startsWith(OPENED)) {
             // A file that may be changed is known by its note, wherever it was moved and after each save; also once Vault was locked and opened again.
             val o = Edits.saves.origin(v, codeOf(id))
-            val e = if (o != null) v.find(o)?.takeIf { it.box === o.box } else opened[id]?.let { g -> v.entry(g.path)?.takeIf { it.box === g.box } }
+            val e = if (o != null) v.find(o)?.takeIf { it.box === o.box } else opened[id]?.let { g -> v.find(g.file)?.takeIf { it.box === g.file.box } }
             return e ?: throw FileNotFoundException("Not open any more")
         }
         val p = plainPath(v, id)
@@ -299,7 +299,8 @@ class VaultProvider : DocumentsProvider() {
         var last: Throwable? = null
         for (attempt in 0 until 4) {
             if (attempt > 0) Thread.sleep(150L * attempt)
-            val reader = v.reader(e)
+            // Saved by another app in this very moment, the stored file of [e] is gone: then it is the new one that is read.
+            val reader = try { v.reader(if (attempt == 0) e else entryOf(v, documentId)!!) } catch (x: java.io.IOException) { last = x; continue }
             val back = ReadCallback(v, reader)
             reading.add(back)
             try {

@@ -81,7 +81,7 @@ object Edits {
     // ------------------------------------------------------------ files handed out
 
     /** [e] is about to be opened by an app that may change it, under the address [code]: noted, so that it can save also when Vault is locked by then. */
-    fun expect(v: Vault, code: String, e: Entry) = soon { note(v, code, entry(v, code) ?: e) }
+    fun expect(v: Vault, code: String, e: Entry) = soon { synchronized(v.opLock) { note(v, code, entry(v, code) ?: e) } }
 
     /** On the edits' thread, after [ms]. Nothing that goes wrong there may end the app. */
     private fun soon(ms: Long = 0, what: () -> Unit) { h.postDelayed({ guard(what) }, ms) }
@@ -102,6 +102,9 @@ object Edits {
      */
     fun follow(v: Vault, old: Entry, new: Entry) {
         val code = runCatching { saves.codeFor(v, old) }.getOrNull() ?: return
+        // An older version that was left beside the file has no say in where the address leads.
+        val leads = saves.origin(v, code)?.let { o -> listOf(o.next, o.blob).firstOrNull { it.isNotEmpty() && (it == old.blob || v.find(Vault.Origin(it, "", -1, -1)) != null) } }
+        if (leads != null && leads != old.blob) return
         if (saves.has(code) && !note(v, code, new) && !saves.waits(code)) saves.forget(code)
         for (w in works) if (w.code == code && w.blob == old.blob) { w.blob = new.blob; if (new.box != null) w.secret = true }
     }
@@ -124,7 +127,7 @@ object Edits {
             shared(code, e)?.hand(flags)?.let { return it }
         }
         // Only when there is no note that leads to it: a save of another app may be changing that one right now.
-        if (v != null && e != null && entry(v, code) == null) note(v, code, e)
+        if (v != null && e != null) synchronized(v.opLock) { if (entry(v, code) == null) note(v, code, e) }
         if (!saves.has(code)) throw FileNotFoundException("Could not get ready for a save")
         val old = e?.size ?: 0
         // Refused now, while the app still has everything, rather than after it thinks that it has saved.
@@ -151,7 +154,7 @@ object Edits {
     /** What an app that is changing [e] in place has now: whoever reads the file meanwhile sees that, as in any folder. */
     fun reading(code: String, e: Entry): ParcelFileDescriptor? = shared(code, e)?.reader()
 
-    private fun shared(code: String, e: Entry): Work? = works.firstOrNull { it.code == code && !it.whole && !it.spoiled && it.blob == e.blob }
+    private fun shared(code: String, e: Entry): Work? = works.firstOrNull { it.code == code && !it.whole && !it.spoiled && !it.starved && it.cut != true && it.blob == e.blob }
 
     /** True while any app has a file open to change it, or what it saved is being stored. */
     fun busy(): Boolean = works.isNotEmpty()
@@ -198,7 +201,7 @@ object Edits {
         /** Other code of its app let it go, which counts a moment later. */
         val leaving: Boolean get() = !over && end == End.TAKEN && shut >= handed
         /** Decided once, when it ended: it was cut off in the middle. */
-        var cut: Boolean? = null
+        @Volatile var cut: Boolean? = null
         /** Its app said that it failed in the middle: nothing of it is wanted any more. */
         @Volatile var spoiled = false
         @Volatile var over = false; private set
@@ -210,6 +213,8 @@ object Edits {
         @Volatile var ticking = false
         var notBefore = 0L
         var tries = 0
+        /** When it could not be stored for the first time. */
+        var since = 0L
         /** It could not be stored, and waits for the next try: the number of that. */
         var retrying = 0L
         /** The time of the save of it that waits, or waited, for the vault to be opened. */
@@ -303,6 +308,9 @@ object Edits {
 
         fun stamp(): Stamp = Os.fstat(own.fileDescriptor).let { Stamp(it.st_size, it.st_mtim.tv_sec, it.st_mtim.tv_nsec) }
 
+        /** Whether only one app ever had it. */
+        fun alone(): Boolean = pids.size == 1
+
         /** Whether an app that has it is still running. */
         fun alive(): Boolean = pids.any { try { Os.kill(it, 0); true } catch (x: ErrnoException) { x.errno != OsConstants.ESRCH } }
 
@@ -351,7 +359,8 @@ object Edits {
                 if (w.end != End.TAKEN) w.end = End.CLEAN
                 if (full()) w.starved = true
                 if (w.told == w.handed) keep(w, w.starved || w.cut == true)
-                else { w.proper = w.stamp(); soon(QUICK_MS) { tick(w) } }
+                // Only when nobody else can be in the middle of writing it.
+                else if (w.alone()) { w.proper = w.stamp(); soon(QUICK_MS) { tick(w) } }
             }
             x is ParcelFileDescriptor.FileDescriptorDetachedException -> w.end = End.TAKEN // given to other code of that app: over when that lets it go
             // Of several one says that it failed: what the others write may be built on that.
@@ -367,8 +376,10 @@ object Edits {
     private fun shut(w: Work) {
         w.shut++
         // An app that was ended is still there for a moment when its files are closed.
-        if (w.told == w.handed && w.shut >= w.handed && w.end != End.TAKEN) end(w)
-        else soon(DEAD_MS) { if (w.shut >= w.handed || !w.alive()) end(w) }
+        if (w.told == w.handed && w.shut >= w.handed && w.end != End.TAKEN) return end(w)
+        // That was all of it: its place among the saves is from now, not from when it is stored.
+        if (w.told == w.handed && w.shut >= w.handed && !w.over) place(w, w.stamp())
+        soon(DEAD_MS) { if (w.shut >= w.handed || !w.alive()) end(w) }
     }
 
     /** Nobody can write to it any more. */
@@ -402,7 +413,7 @@ object Edits {
         if (w.retrying != 0L) return false
         val s = w.stamp()
         if (s.size == 0L || s.same(w.stored)) return true
-        if (w.turnFor?.same(s) != true) { w.turn = ++turns; w.turnFor = s }
+        place(w, s)
         try {
             store(w, s, unfinished)
             w.stored = s
@@ -415,14 +426,17 @@ object Edits {
             return false
         } catch (x: Throwable) {
             log("could not store a save (try ${w.tries + 1})", x)
-            if (w.tries++ == 0) tell(if (noRoom(x)) "No room for what you saved. Free some space: Vault keeps trying for 20 minutes." else "What you saved can't be stored yet. Vault keeps trying for 20 minutes.")
-            if (w.tries > TRIES) { w.tries = 0; tell("What you saved could not be stored. The file is as it was."); return true }
+            if (w.tries++ == 0) w.since = SystemClock.uptimeMillis()
+            if (w.tries == 1) tell(if (noRoom(x)) "No room for what you saved. Free some space: Vault keeps trying for 20 minutes." else "What you saved can't be stored yet. Vault keeps trying for 20 minutes.")
+            if (SystemClock.uptimeMillis() - w.since > TRIES * RETRY_MS) { w.tries = 0; tell("What you saved could not be stored. The file is as it was."); return true }
             val me = ++turns
             w.retrying = me
             soon(RETRY_MS) { if (w.retrying == me) retry(w) }
             return false
         }
     }
+
+    private fun place(w: Work, s: Stamp) { if (w.turnFor?.same(s) != true) { w.turn = ++turns; w.turnFor = s } }
 
     private fun retry(w: Work) {
         if (w.retrying == 0L) return
@@ -470,6 +484,7 @@ object Edits {
             log("a save can't go into the vault now, so it is kept", x)
             why = if (noRoom(x)) "No room in Vault for what you saved. It is kept, and goes in when there is room." else "What you saved can't go into Vault right now. It is kept and tried again."
         }
+        if (v != null && o == null && saves.gone(v, w.code)) return@synchronized tell("The encrypted folder of this file is gone. What you saved could not be stored.")
         saves.put(w.code, w.input(s), s.size, now, if (unfinished) SaveBox.Kind.UNFINISHED else if (other) SaveBox.Kind.OTHER else SaveBox.Kind.WHOLE)
         if (!unfinished && !other) { w.putAt = now; counts(w) }
         if (!w.said) tell(why)
@@ -496,14 +511,17 @@ object Edits {
      * thread; before Tj sees what is there. What could not go in a moment ago is left for later, unless it has to be [now].
      */
     fun deliver(v: Vault, only: String? = null, now: Boolean = false) {
-        if (saves.nothingWaits() && (only != null || saves.cutOff().isEmpty())) return
+        if (only != null && saves.nothingWaits()) return
         // Whatever is wrong here, the vault opens.
         runCatching { synchronized(STORE) {
+            // Asked in here: a save that was being kept when Vault was opened is there now.
+            if (saves.nothingWaits() && saves.cutOff().isEmpty()) return@synchronized
             val at = SystemClock.uptimeMillis()
             val me = System.identityHashCode(v)
             if (troubled != me) { troubled = me; retries = 0; tried.clear() }
             var why: Throwable? = null
-            val got = saves.deliver(v, { l -> (only == null || l.code == only) && (now || tried[l.file.name].let { it == null || at - it >= RETRY_MS - DEAD_MS }) }) { l, x ->
+            var skipped = false
+            val got = saves.deliver(v, { l -> (only == null || l.code == only) && (now || tried[l.file.name].let { it == null || at - it >= RETRY_MS - DEAD_MS }).also { if (!it) skipped = true } }) { l, x ->
                 tried[l.file.name] = at
                 why = x
                 log("a save that waited can't go in", x)
@@ -521,8 +539,8 @@ object Edits {
             got.firstOrNull { it.damaged }?.let { named("What was saved to \"${it.name}\" while it was locked is damaged. The file is as it was.") }
             why?.let {
                 if (retries == 0) tell(if (noRoom(it)) "No room for what was saved while Vault was locked. Free some space: Vault tries again." else "Something saved while Vault was locked can't be stored yet. It is kept and tried again.")
-                again()
             }
+            if (why != null || skipped) again()
             if (saves.nothingWaits()) retries = 0
         } }.onFailure { log("what waited could not be looked through", it) }
     }

@@ -251,7 +251,7 @@ class SaveTest {
         }
         assertEquals(5, names().size)
         box.tidy()
-        assertEquals("two notes, and one more address for each", 4, File(boxDir, "open").list()!!.size)
+        assertEquals("two notes, and the two newest addresses for each", 6, File(boxDir, "open").list()!!.size)
         assertEquals(giveOut("note.txt"), box.codeFor(v, v.entry("note.txt")!!))
         assertFalse(giveOut("Docs/other.txt") == giveOut("note.txt"))
     }

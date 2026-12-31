@@ -1061,7 +1061,8 @@ def open_with(name, app, folder=None):
     return True
 
 
-def wake(): sh("input keyevent 224; input keyevent 82; wm dismiss-keyguard"); time.sleep(1)
+# Without the Menu key (82) that wakes older screens: it would open the menu of a Vault that is in front.
+def wake(): sh("input keyevent 224; wm dismiss-keyguard"); time.sleep(1)
 
 
 def waiting(): return sh(f"ls /data/data/{PKG}/no_backup/edits/late 2>/dev/null").split()

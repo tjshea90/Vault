@@ -871,9 +871,13 @@ class Boxes internal constructor(private val v: Vault) {
                     when {
                         same && turningOff && there!!.box != null -> {
                             synchronized(v.lock) { v.byPath.remove(d.path); place(d); v.rebuildLocked() }
+                            v.storedAnew(there, d)
                             drop(box, there.blob!!)
                         }
-                        same -> if (!v.store.delete(d.blob!!)) throw IOException("the old copy could not be deleted")
+                        same -> {
+                            v.storedAnew(d, there)
+                            if (!v.store.delete(d.blob!!)) throw IOException("the old copy could not be deleted")
+                        }
                         else -> synchronized(v.lock) {
                             var p = d.path
                             var i = 2
