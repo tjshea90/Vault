@@ -5,9 +5,9 @@
 The entry point for a Claude session or account with no context. Rule: `CLAUDE.md`, "Cut-off handoff rule".
 Keep this file true at every push; `CHECKPOINT.md` keeps the full list of what is done and released.
 
-## Last job: open, edit and save files in other apps, for v1.4.0 (2026-12-31)
-Work branch `claude/vault-edit-and-save-o0brx1`. Design, decisions, limits, reviews, test results and speeds: `research/EDIT_AND_SAVE_2026-12-30.md`; its list "Steps" says what is
-done and what comes next. **Not released yet: see "Next" at the end of this section.**
+## Last job: open, edit and save files in other apps, released as v1.4.0 (2026-12-31)
+Work branch `claude/vault-edit-and-save-o0brx1`, merged into `main` (ffaaaeb). Design, decisions, limits, reviews, test results and speeds: `research/EDIT_AND_SAVE_2026-12-30.md`.
+Nothing of it is open.
 
 Tj's order, word for word (2026-12-30): "For vault app, I want to be able to open and edit files then save them just like I can on a regular file manager. This won't with with
 vault currently. Is this possible to build" and, after hearing that the old version stays until the new one is fully saved and checked, and that editors which only save a separate copy still put it outside Vault:
@@ -21,8 +21,8 @@ or was killed meanwhile; no readable copy is left behind; films, music and every
 - **Not tested:** Tj's own tablet, phone and vault; an SD card; Collabora Office, Xodo and other editors from the Play Store (their ways of saving were read up and copied by a stand-in editor).
 - **Known limits:** an app that keeps a file open (most PDF apps) loses up to the last 5 seconds when Vault is swiped out of the recent apps right after a change, because Android ends it together with Vault: close the file there first. Vault
   says at the next unlock which file it was. Not built, Tj's choice: a notification that stays while a file is open for editing would prevent that.
-- **Next:** the work branch is merged into `main`. (1) `main`'s run must be green; (2) start "Build, test, release" on `main` with version 1.4.0; (3) check the release (certificate CN=Vault, versionCode above 74),
-  write it here and into CHECKPOINT.md with [skip ci], after the run has ended.
+- **Open, Tj's:** install 1.4.0 over 1.3.0 (nothing to uninstall, every file stays) and try it with an unimportant text file first: long press, "Open with…", an editor, change, save, back in Vault. If an editor does not
+  save back: which app, and what it said.
 
 ## The job before: encrypted folders with their own passwords, released as v1.3.0 (2026-12-29)
 Work branch `claude/vault-encrypted-folders`, merged into `main` (0bccd75). Design, format, limits, reviews, test results and speeds:
@@ -61,13 +61,13 @@ Tj's request, word for word (2026-12-27, 23:20Z):
   small pictures are in the job logs. The emulators are slow and can drop keys and swipes: look at the picture before you judge a failure.
 - Never put a real file name, PIN, code or key of Tj's vault in this repo.
 
-## Where things stand (2026-12-29)
-- **Done:** the app is released; the newest release is v1.3.0 (signed CN=Vault),
-  https://github.com/tjshea90/Vault/releases/tag/v1.3.0. Version history: `CHECKPOINT.md`.
+## Where things stand (2026-12-31)
+- **Done:** the app is released; the newest release is v1.4.0 (signed CN=Vault, versionCode 85),
+  https://github.com/tjshea90/Vault/releases/tag/v1.4.0. Version history: `CHECKPOINT.md`.
 - **Speed profile (Tj asked 2026-12-22 for all his apps):** measured on an Android 10 emulator, 12 runs each, not compiled
   against compiled whole: start 707 / 700 ms, scrolling 90 / 91 ms of processor time: no difference, so nothing was built.
   How it is done where it helps: `tools/SpeedProfile.java` and `SpeedUp` in tjshea90/Portfolio.
-- **In progress:** editing in other apps, see the top.
+- **In progress:** nothing.
 - **Files touched by the last change:** see `git log -1 --stat`.
 
 ## How to resume

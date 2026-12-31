@@ -52,7 +52,7 @@
   `research/ENCRYPTED_FOLDERS_2026-12-28.md`. New: `core/Boxes.kt`, `BoxFormat.kt`, `Scrypt.kt`, `EncryptedFolders.kt`, tests `Box*Test`, `EncryptedFoldersTest`,
   end-to-end part `boxes`.
 
-- 1.4.0 (NOT RELEASED YET, see HANDOFF.md; Tj, 2026-12-30: "I want to be able to open and edit files then save them just like I can on a regular file manager"): files opened from Vault in another app can be changed there and saved back
+- 1.4.0 (released 2026-12-31, versionCode 85, CN=Vault: https://github.com/tjshea90/Vault/releases/tag/v1.4.0; Tj, 2026-12-30: "I want to be able to open and edit files then save them just like I can on a regular file manager"): files opened from Vault in another app can be changed there and saved back
   into Vault. The other app works in a copy without a name in Vault's private storage; only when it is done is the new version stored, checked and put in the old one's place, so a save that is cut off never empties or damages a
   file. Saves that come while Vault is locked or closed are kept encrypted and go in at the next PIN. Works in encrypted folders too. Films, music and e-books stay read only. Three independent reviews. Design, limits, reviews, tests and speeds:
   `research/EDIT_AND_SAVE_2026-12-30.md`. New: `Edits.kt`, `core/SaveBox.kt`, tests `SaveTest`, `SaveCutTest`, `SaveFollowTest`, `EditTest`, benches `tools/editcheck` and `tools/providercheck`, end-to-end parts `edit`, `editors`, `editspeed`.

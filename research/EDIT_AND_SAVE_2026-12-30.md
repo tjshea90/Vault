@@ -12,7 +12,7 @@ Tj's order: see `HANDOFF.md` (2026-12-30). This file: facts, design, decisions, 
 - [x] Three independent reviews: two of the first version (faaa384), one of the fixes (7601c74). All they wrote is in `research/edit_and_save_reviews/`; what became of each finding is below
 - [x] Compare with 1.3.0: start, open, memory, idle; all older tests green on Android 10 and 16
 - [x] README, CLAUDE.md, CHECKPOINT, HANDOFF
-- [ ] Merge to `main`, its run green; release 1.4.0 (`HANDOFF.md`, "Next"); check the release
+- [x] Merged to `main` (ffaaaeb), its run 84 green (all 74 device tests); 1.4.0 released by run 85 and checked: versionCode 85, the same certificate as 1.3.0, the published file whole
 
 Local checks in a cloud session: Maven Central may answer 429; see the note in `research/ENCRYPTED_FOLDERS_2026-12-28.md` (for `tools/androidcheck` the
 mirror must also stand first in `pluginManagement`).
@@ -126,7 +126,7 @@ Signed release APK unless it says otherwise. "Runs" are those of the two workflo
 | JVM: random orders of saving, crashing, locking, moving, kills, full disk | 3 x 250 with the final code, 0 wrong (before the last fixes 3 x 2500); threads: 1641 whole and 1288 in-place saves, 0 wrong | same code |
 | Device tests (debug build) | run 82: all 74 (8 classes and the pictures); run 83, final code: `EditTest`, `CleanCloseTest`, `TapToOpenTest`; run 80: `EditTest` 16, `DataSafetyDeviceTest` 7 | run 81: `EditTest` 16, `DataSafetyDeviceTest` 7 |
 | `edit`: updated from 1.3.0, a stand-in editor in an app of its own: open, change, save, save while locked, to a killed Vault (30 in a row), editor killed in the middle, swiped away, 14 kills around a save | run 29: all pass | run 33: all pass (before the hint to picture editors was added) |
-| `editors`: Markor (text), Fossify Paint (drawing) from F-Droid | run 36: both save back into the vault (run 32, before the hint where to save: Paint did not) | run 36: Paint saves back; Markor wanted a permission first, which the test did not give (run 37: the same with it) |
+| `editors`: Markor (text), Fossify Paint (drawing) from F-Droid | run 36: both save back into the vault (run 32, before the hint where to save: Paint did not) | run 37: both save back (in run 36 Markor wanted a permission first that the test did not give) |
 | `editspeed`: 1.3.0 against 1.4.0 | run 29, below | not run |
 | `boxes`: encrypted folders, kills while encrypting | run 30: all pass | run 35: all pass |
 | `use`, `vlc`, `kill`: the tests of 1.2.0 | runs 30, 31: all pass | runs 34, 35: all pass |
