@@ -115,3 +115,29 @@ Numbers P: `edit_and_save_reviews/saving.md`; A: `app.md`; F: `fixes.md` (the th
 - `tools/localcheck`: the core. `SaveTest`, `SaveCutTest` (cut off at every step on the disk), `SaveFollowTest`.
 - `tools/editcheck`: the real `Edits.kt` with a clock turned by hand; `bash random.sh COUNT [FROM]` for random orders of saving, crashing, locking, moving, kills and a full disk.
 - `tools/providercheck`: the real `VaultProvider.kt` too, also with real threads (`threads.sh`).
+
+## Test results (simulated tablets only; Tj's own tablet, phone and vault were never touched)
+Signed release APK unless it says otherwise. "Runs" are those of the two workflows ("Clean close, end to end" and "Build, test, release").
+
+| What | Android 10 (API 29) | Android 16 (API 36) |
+|---|---|---|
+| JVM: core 183, editing part 28, provider 9 tests | all pass | same code |
+| JVM: random orders of saving, crashing, locking, moving, kills, full disk | 3 x 250 with the final code, 0 wrong (before the last fixes 3 x 2500); threads: 1641 whole and 1288 in-place saves, 0 wrong | same code |
+| Device tests (debug build) | run 82: all 74 (8 classes and the pictures); run 80: `EditTest` 16, `DataSafetyDeviceTest` 7 | run 81: `EditTest` 16, `DataSafetyDeviceTest` 7 |
+| `edit`: updated from 1.3.0, a stand-in editor in an app of its own: open, change, save, save while locked, to a killed Vault (30 in a row), editor killed in the middle, swiped away, 14 kills around a save | run 29: all pass | RUN36EDIT |
+| `editors`: Markor (text), Fossify Paint (drawing) from F-Droid | RUN29EDITORS | RUN36EDITORS |
+| `editspeed`: 1.3.0 against 1.4.0 | run 29, below | not run |
+| `boxes`: encrypted folders, kills while encrypting | run 30: all pass | RUN36BOXES |
+| `use`, `vlc`, `kill`: the tests of 1.2.0 | runs 30, 31: all pass | RUN36OLD |
+
+Speed against 1.3.0 (Android 10, updated on the same emulator, middle of 13 starts and 4 rounds):
+
+| | run 29: 1.3.0 | 1.4.0 | run 30: 1.3.0 | 1.4.0 |
+|---|---|---|---|---|
+| start | 639 ms | 633 ms | 528 ms | 541 ms |
+| open with the PIN | 0.50 s | 0.48 s | 0.51 s | 0.45 s |
+| Vault's processor time for a round of everyday use | 8330 ms | 8630 ms | 6720 ms | 6900 ms |
+| memory (PSS) | 46 MB | 44 MB | 45 MB | 40 MB |
+| processor time in 20 s in the background | 10 ms | 10 ms | 10 ms | 0 ms |
+
+All of it within what two rounds of the same version differ by. Nothing runs, waits or is watched while no file is open for editing (the thread `vault-edits` is made with the first one).
