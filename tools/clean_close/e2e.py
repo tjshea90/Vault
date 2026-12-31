@@ -194,7 +194,7 @@ def make_files(d):
     def w(p, b):
         p = f"{d}/{p}"; os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "wb") as f: f.write(b)
-    if PART == "edit":
+    if PART in ("edit", "editors"):
         w(f"{MARK} notes.txt", (f"{MARK} text line\n" * 4).encode())
         w(f"{MARK} list.txt", f"{MARK} milk\neggs\n".encode())
         w(f"{MARK} data.bin", rnd.randbytes(3_000_000))
