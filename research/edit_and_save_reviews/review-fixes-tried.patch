@@ -1,0 +1,332 @@
+diff --git a/app/src/main/java/com/tjshea/vault/Edits.kt b/app/src/main/java/com/tjshea/vault/Edits.kt
+index c52c346..24fc7d6 100644
+--- a/app/src/main/java/com/tjshea/vault/Edits.kt
++++ b/app/src/main/java/com/tjshea/vault/Edits.kt
+@@ -81,7 +81,7 @@ object Edits {
+     // ------------------------------------------------------------ files handed out
+ 
+     /** [e] is about to be opened by an app that may change it, under the address [code]: noted, so that it can save also when Vault is locked by then. */
+-    fun expect(v: Vault, code: String, e: Entry) = soon { note(v, code, entry(v, code) ?: e) }
++    fun expect(v: Vault, code: String, e: Entry) = soon { synchronized(v.opLock) { note(v, code, entry(v, code) ?: e) } }
+ 
+     /** On the edits' thread, after [ms]. Nothing that goes wrong there may end the app. */
+     private fun soon(ms: Long = 0, what: () -> Unit) { h.postDelayed({ guard(what) }, ms) }
+@@ -102,6 +102,9 @@ object Edits {
+      */
+     fun follow(v: Vault, old: Entry, new: Entry) {
+         val code = runCatching { saves.codeFor(v, old) }.getOrNull() ?: return
++        // An older version that was left beside the file has no say in where the address leads.
++        val leads = saves.origin(v, code)?.let { o -> listOf(o.next, o.blob).firstOrNull { it.isNotEmpty() && (it == old.blob || v.find(Vault.Origin(it, "", -1, -1)) != null) } }
++        if (leads != null && leads != old.blob) return
+         if (saves.has(code) && !note(v, code, new) && !saves.waits(code)) saves.forget(code)
+         for (w in works) if (w.code == code && w.blob == old.blob) { w.blob = new.blob; if (new.box != null) w.secret = true }
+     }
+@@ -124,7 +127,7 @@ object Edits {
+             shared(code, e)?.hand(flags)?.let { return it }
+         }
+         // Only when there is no note that leads to it: a save of another app may be changing that one right now.
+-        if (v != null && e != null && entry(v, code) == null) note(v, code, e)
++        if (v != null && e != null) synchronized(v.opLock) { if (entry(v, code) == null) note(v, code, e) }
+         if (!saves.has(code)) throw FileNotFoundException("Could not get ready for a save")
+         val old = e?.size ?: 0
+         // Refused now, while the app still has everything, rather than after it thinks that it has saved.
+@@ -151,7 +154,7 @@ object Edits {
+     /** What an app that is changing [e] in place has now: whoever reads the file meanwhile sees that, as in any folder. */
+     fun reading(code: String, e: Entry): ParcelFileDescriptor? = shared(code, e)?.reader()
+ 
+-    private fun shared(code: String, e: Entry): Work? = works.firstOrNull { it.code == code && !it.whole && !it.spoiled && it.blob == e.blob }
++    private fun shared(code: String, e: Entry): Work? = works.firstOrNull { it.code == code && !it.whole && !it.spoiled && !it.starved && it.cut != true && it.blob == e.blob }
+ 
+     /** True while any app has a file open to change it, or what it saved is being stored. */
+     fun busy(): Boolean = works.isNotEmpty()
+@@ -198,7 +201,7 @@ object Edits {
+         /** Other code of its app let it go, which counts a moment later. */
+         val leaving: Boolean get() = !over && end == End.TAKEN && shut >= handed
+         /** Decided once, when it ended: it was cut off in the middle. */
+-        var cut: Boolean? = null
++        @Volatile var cut: Boolean? = null
+         /** Its app said that it failed in the middle: nothing of it is wanted any more. */
+         @Volatile var spoiled = false
+         @Volatile var over = false; private set
+@@ -210,6 +213,8 @@ object Edits {
+         @Volatile var ticking = false
+         var notBefore = 0L
+         var tries = 0
++        /** When it could not be stored for the first time. */
++        var since = 0L
+         /** It could not be stored, and waits for the next try: the number of that. */
+         var retrying = 0L
+         /** The time of the save of it that waits, or waited, for the vault to be opened. */
+@@ -303,6 +308,9 @@ object Edits {
+ 
+         fun stamp(): Stamp = Os.fstat(own.fileDescriptor).let { Stamp(it.st_size, it.st_mtim.tv_sec, it.st_mtim.tv_nsec) }
+ 
++        /** Whether only one app ever had it. */
++        fun alone(): Boolean = pids.size == 1
++
+         /** Whether an app that has it is still running. */
+         fun alive(): Boolean = pids.any { try { Os.kill(it, 0); true } catch (x: ErrnoException) { x.errno != OsConstants.ESRCH } }
+ 
+@@ -351,7 +359,8 @@ object Edits {
+                 if (w.end != End.TAKEN) w.end = End.CLEAN
+                 if (full()) w.starved = true
+                 if (w.told == w.handed) keep(w, w.starved || w.cut == true)
+-                else { w.proper = w.stamp(); soon(QUICK_MS) { tick(w) } }
++                // Only when nobody else can be in the middle of writing it.
++                else if (w.alone()) { w.proper = w.stamp(); soon(QUICK_MS) { tick(w) } }
+             }
+             x is ParcelFileDescriptor.FileDescriptorDetachedException -> w.end = End.TAKEN // given to other code of that app: over when that lets it go
+             // Of several one says that it failed: what the others write may be built on that.
+@@ -367,8 +376,10 @@ object Edits {
+     private fun shut(w: Work) {
+         w.shut++
+         // An app that was ended is still there for a moment when its files are closed.
+-        if (w.told == w.handed && w.shut >= w.handed && w.end != End.TAKEN) end(w)
+-        else soon(DEAD_MS) { if (w.shut >= w.handed || !w.alive()) end(w) }
++        if (w.told == w.handed && w.shut >= w.handed && w.end != End.TAKEN) return end(w)
++        // That was all of it: its place among the saves is from now, not from when it is stored.
++        if (w.told == w.handed && w.shut >= w.handed && !w.over) place(w, w.stamp())
++        soon(DEAD_MS) { if (w.shut >= w.handed || !w.alive()) end(w) }
+     }
+ 
+     /** Nobody can write to it any more. */
+@@ -402,7 +413,7 @@ object Edits {
+         if (w.retrying != 0L) return false
+         val s = w.stamp()
+         if (s.size == 0L || s.same(w.stored)) return true
+-        if (w.turnFor?.same(s) != true) { w.turn = ++turns; w.turnFor = s }
++        place(w, s)
+         try {
+             store(w, s, unfinished)
+             w.stored = s
+@@ -415,8 +426,9 @@ object Edits {
+             return false
+         } catch (x: Throwable) {
+             log("could not store a save (try ${w.tries + 1})", x)
+-            if (w.tries++ == 0) tell(if (noRoom(x)) "No room for what you saved. Free some space: Vault keeps trying for 20 minutes." else "What you saved can't be stored yet. Vault keeps trying for 20 minutes.")
+-            if (w.tries > TRIES) { w.tries = 0; tell("What you saved could not be stored. The file is as it was."); return true }
++            if (w.tries++ == 0) w.since = SystemClock.uptimeMillis()
++            if (w.tries == 1) tell(if (noRoom(x)) "No room for what you saved. Free some space: Vault keeps trying for 20 minutes." else "What you saved can't be stored yet. Vault keeps trying for 20 minutes.")
++            if (SystemClock.uptimeMillis() - w.since > TRIES * RETRY_MS) { w.tries = 0; tell("What you saved could not be stored. The file is as it was."); return true }
+             val me = ++turns
+             w.retrying = me
+             soon(RETRY_MS) { if (w.retrying == me) retry(w) }
+@@ -424,6 +436,8 @@ object Edits {
+         }
+     }
+ 
++    private fun place(w: Work, s: Stamp) { if (w.turnFor?.same(s) != true) { w.turn = ++turns; w.turnFor = s } }
++
+     private fun retry(w: Work) {
+         if (w.retrying == 0L) return
+         w.retrying = 0L
+@@ -470,6 +484,7 @@ object Edits {
+             log("a save can't go into the vault now, so it is kept", x)
+             why = if (noRoom(x)) "No room in Vault for what you saved. It is kept, and goes in when there is room." else "What you saved can't go into Vault right now. It is kept and tried again."
+         }
++        if (v != null && o == null && saves.gone(v, w.code)) return@synchronized tell("The encrypted folder of this file is gone. What you saved could not be stored.")
+         saves.put(w.code, w.input(s), s.size, now, if (unfinished) SaveBox.Kind.UNFINISHED else if (other) SaveBox.Kind.OTHER else SaveBox.Kind.WHOLE)
+         if (!unfinished && !other) { w.putAt = now; counts(w) }
+         if (!w.said) tell(why)
+@@ -496,14 +511,17 @@ object Edits {
+      * thread; before Tj sees what is there. What could not go in a moment ago is left for later, unless it has to be [now].
+      */
+     fun deliver(v: Vault, only: String? = null, now: Boolean = false) {
+-        if (saves.nothingWaits() && (only != null || saves.cutOff().isEmpty())) return
++        if (only != null && saves.nothingWaits()) return
+         // Whatever is wrong here, the vault opens.
+         runCatching { synchronized(STORE) {
++            // Asked in here: a save that was being kept when Vault was opened is there now.
++            if (saves.nothingWaits() && saves.cutOff().isEmpty()) return@synchronized
+             val at = SystemClock.uptimeMillis()
+             val me = System.identityHashCode(v)
+             if (troubled != me) { troubled = me; retries = 0; tried.clear() }
+             var why: Throwable? = null
+-            val got = saves.deliver(v, { l -> (only == null || l.code == only) && (now || tried[l.file.name].let { it == null || at - it >= RETRY_MS - DEAD_MS }) }) { l, x ->
++            var skipped = false
++            val got = saves.deliver(v, { l -> (only == null || l.code == only) && (now || tried[l.file.name].let { it == null || at - it >= RETRY_MS - DEAD_MS }).also { if (!it) skipped = true } }) { l, x ->
+                 tried[l.file.name] = at
+                 why = x
+                 log("a save that waited can't go in", x)
+@@ -521,8 +539,8 @@ object Edits {
+             got.firstOrNull { it.damaged }?.let { named("What was saved to \"${it.name}\" while it was locked is damaged. The file is as it was.") }
+             why?.let {
+                 if (retries == 0) tell(if (noRoom(it)) "No room for what was saved while Vault was locked. Free some space: Vault tries again." else "Something saved while Vault was locked can't be stored yet. It is kept and tried again.")
+-                again()
+             }
++            if (why != null || skipped) again()
+             if (saves.nothingWaits()) retries = 0
+         } }.onFailure { log("what waited could not be looked through", it) }
+     }
+diff --git a/app/src/main/java/com/tjshea/vault/VaultProvider.kt b/app/src/main/java/com/tjshea/vault/VaultProvider.kt
+index 7adf2e5..0ad2267 100644
+--- a/app/src/main/java/com/tjshea/vault/VaultProvider.kt
++++ b/app/src/main/java/com/tjshea/vault/VaultProvider.kt
+@@ -60,8 +60,8 @@ class VaultProvider : DocumentsProvider() {
+         private const val OPENED = "o:"
+         /** The files handed out since the vault was opened, by that id. Empty while Vault is locked. */
+         private val opened = java.util.concurrent.ConcurrentHashMap<String, Given>()
+-        /** Where a handed-out file is, the encrypted folder it is in, and whether the other app may change it. */
+-        private class Given(val path: String, val box: Box?, val edit: Boolean)
++        /** Which file was handed out (never another one that has its name now), the encrypted folder it is in, and whether the other app may change it. */
++        private class Given(val file: Vault.Origin, val edit: Boolean)
+ 
+         private fun codeOf(id: String) = id.removePrefix(OPENED).substringBefore('.')
+ 
+@@ -76,7 +76,7 @@ class VaultProvider : DocumentsProvider() {
+             val ext = Files.knownExt(e.name)
+             val id = OPENED + code + if (ext.isEmpty()) "" else ".$ext"
+             // One that was opened to be changed before stays that, also when it is only looked at now: that app may still have it.
+-            opened[id] = Given(e.path, e.box, edit || opened[id]?.edit == true || Edits.saves.has(code))
++            opened[id] = Given(Vault.Origin(e.blob ?: "", e.path, e.size, e.modified, e.box), edit || opened[id]?.edit == true || Edits.saves.has(code))
+             if (edit) Edits.expect(v, code, e)
+             return DocumentsContract.buildDocumentUri(AUTHORITY, id)
+         }
+@@ -87,7 +87,7 @@ class VaultProvider : DocumentsProvider() {
+          * be able to save, or what was typed is lost.
+          */
+         fun closeOpened(box: Box? = null): List<Uri> {
+-            val ids = opened.filter { box == null || it.value.box === box }
++            val ids = opened.filter { box == null || it.value.file.box === box }
+             for (i in ids.keys) opened.remove(i)
+             return ids.filter { !it.value.edit }.map { DocumentsContract.buildDocumentUri(AUTHORITY, it.key) }
+         }
+@@ -146,7 +146,7 @@ class VaultProvider : DocumentsProvider() {
+         if (id.startsWith(OPENED)) {
+             // A file that may be changed is known by its note, wherever it was moved and after each save; also once Vault was locked and opened again.
+             val o = Edits.saves.origin(v, codeOf(id))
+-            val e = if (o != null) v.find(o)?.takeIf { it.box === o.box } else opened[id]?.let { g -> v.entry(g.path)?.takeIf { it.box === g.box } }
++            val e = if (o != null) v.find(o)?.takeIf { it.box === o.box } else opened[id]?.let { g -> v.find(g.file)?.takeIf { it.box === g.file.box } }
+             return e ?: throw FileNotFoundException("Not open any more")
+         }
+         val p = plainPath(v, id)
+diff --git a/app/src/main/java/com/tjshea/vault/core/Boxes.kt b/app/src/main/java/com/tjshea/vault/core/Boxes.kt
+index 0968416..57d53e4 100644
+--- a/app/src/main/java/com/tjshea/vault/core/Boxes.kt
++++ b/app/src/main/java/com/tjshea/vault/core/Boxes.kt
+@@ -871,9 +871,13 @@ class Boxes internal constructor(private val v: Vault) {
+                     when {
+                         same && turningOff && there!!.box != null -> {
+                             synchronized(v.lock) { v.byPath.remove(d.path); place(d); v.rebuildLocked() }
++                            v.storedAnew(there, d)
+                             drop(box, there.blob!!)
+                         }
+-                        same -> if (!v.store.delete(d.blob!!)) throw IOException("the old copy could not be deleted")
++                        same -> {
++                            v.storedAnew(d, there)
++                            if (!v.store.delete(d.blob!!)) throw IOException("the old copy could not be deleted")
++                        }
+                         else -> synchronized(v.lock) {
+                             var p = d.path
+                             var i = 2
+diff --git a/app/src/main/java/com/tjshea/vault/core/SaveBox.kt b/app/src/main/java/com/tjshea/vault/core/SaveBox.kt
+index 433d7e4..e89f0d8 100644
+--- a/app/src/main/java/com/tjshea/vault/core/SaveBox.kt
++++ b/app/src/main/java/com/tjshea/vault/core/SaveBox.kt
+@@ -69,8 +69,11 @@ class SaveBox(dir: File) {
+     /** The code of the address for [e]: made with the vault's key (in an encrypted folder with that folder's own), always the same for a file. */
+     fun codeFor(v: Vault, e: Entry): String {
+         val own = ownCode(v, e)
+-        return runCatching { File(notes, own).takeIf { it.isFile && it.length() == (SAME.size + own.length).toLong() }?.readBytes() }.getOrNull()
++        val code = runCatching { File(notes, own).takeIf { it.isFile && it.length() == (SAME.size + own.length).toLong() }?.readBytes() }.getOrNull()
+             ?.takeIf { it.copyOf(SAME.size).contentEquals(SAME) }?.let { String(it, SAME.size, own.length, Charsets.US_ASCII) }?.takeIf { has(it) } ?: own
++        // Vault was ended between "the new version is in" and "the old one is gone": both are files now, and the address is the newer one's.
++        val now = if (has(code) && v.entry(e.path)?.blob == e.blob) origin(v, code)?.let { v.find(it) } else null
++        return if (now == null || now.blob == e.blob) code else bytesToHex(hmac(v.keys.enc, "vault-open-older:$own")).take(24)
+     }
+ 
+     private fun ownCode(v: Vault, e: Entry): String =
+@@ -84,11 +87,17 @@ class SaveBox(dir: File) {
+         if (!isCode(code) || e.blob == null) throw IOException("Not a file")
+         val old = runCatching { read(code) }.getOrNull()
+         val was = if (old == null) null else keyFor(v, old)?.let { k -> try { runCatching { open(code, old, k) }.getOrNull() } finally { Arrays.fill(k, 0) } }
++        // Its folder is only locked: this address is still that of a file in there.
++        if (old != null && was == null && boxOf(v, old)?.isOpen == false) throw BoxLockedException()
+         val path = e.box?.let { e.path.substring(it.path.length + 1) } ?: e.path
+         if (was != null && was.blob == e.blob && was.path == path && was.size == e.size && was.modified == e.modified && (next.isEmpty() || was.next == next)) {
+             File(notes, code).setLastModified(System.currentTimeMillis())
+             return
+         }
++        // The folder's key before anything slow: it can be locked any moment.
++        val k = noteKey(v, e.box) ?: throw BoxLockedException()
++        val own = ownCode(v, e)
++        val ownNext = if (next.isEmpty()) null else ownCode(v, Entry(next, false, e.path, 0, 0, 0, 0, null, box = e.box))
+         val boxId = e.box?.let { hexToBytes(it.id) } ?: ByteArray(0)
+         val pub: ByteArray
+         val priv: ByteArray
+@@ -100,12 +109,11 @@ class SaveBox(dir: File) {
+         DataOutputStream(body).run { writeShort(priv.size); write(priv); writeUTF(e.blob); writeUTF(path); writeLong(e.size); writeLong(e.modified); writeUTF(next) }
+         // Its length must not tell how long the name is.
+         val filled = body.toByteArray().let { it.copyOf((it.size / NOTE_STEP + 1) * NOTE_STEP) }
+-        val k = noteKey(v, e.box) ?: throw BoxLockedException()
+         val nonce = Rand.bytes(Gcm.NONCE)
+         val bytes = try { front.toByteArray() + nonce + Gcm.seal(k, nonce, filled, sealedFor(code, front.toByteArray())) } finally { Arrays.fill(k, 0) }
+         // The other addresses first: cut off in between, there is one too many, never one too few.
+-        same(ownCode(v, e), code)
+-        if (next.isNotEmpty()) same(ownCode(v, Entry(next, false, e.path, 0, 0, 0, 0, null, box = e.box)), code)
++        same(own, code)
++        if (ownNext != null) same(ownNext, code)
+         write(code, bytes)
+         sync(notes)
+     }
+@@ -113,7 +121,9 @@ class SaveBox(dir: File) {
+     /** The file with the address [own], had it none yet, has the address [code]. */
+     private fun same(own: String, code: String) {
+         val to = SAME + code.toByteArray(Charsets.US_ASCII)
+-        if (own != code && runCatching { File(notes, own).readBytes() }.getOrNull()?.contentEquals(to) != true) write(own, to)
++        val f = File(notes, own)
++        // Never in the place of a note: that is the address of a newer version.
++        if (own != code && !(f.isFile && f.length() != to.size.toLong()) && runCatching { f.readBytes() }.getOrNull()?.contentEquals(to) != true) write(own, to)
+     }
+ 
+     /** What the seal of the note of [code] also covers, so that no note can be put in the place of another. */
+@@ -282,15 +292,18 @@ class SaveBox(dir: File) {
+         for (i in 1..9) {
+             val name = v.newBlobName()
+             // Not while Vault stores the file anew somewhere else, and notes that.
++            var there = false
+             val o = synchronized(v.opLock) {
+                 (origin(v, code) ?: throw BoxLockedException()).also { o ->
+-                    note(v, code, v.find(o) ?: Entry(o.blob, false, o.path, o.size, o.modified, 0, 0, null, box = o.box), name)
++                    val now = v.find(o)
++                    there = now != null
++                    note(v, code, now ?: Entry(o.blob, false, o.path, o.size, o.modified, 0, 0, null, box = o.box), name)
+                 }
+             }
+-            val e = try { v.save(o, input(), size, time, name) { drop() } } catch (x: Vault.ElsewhereException) { continue }
++            val e = try { v.save(o, input(), size, time, name, there) { drop() } } catch (x: Vault.ElsewhereException) { continue }
+             drop()
+-            // If it can't be: the name noted before leads there as well.
+-            runCatching { note(v, code, e) }
++            // If it can't be: the name noted before leads there as well. Not when Vault stored it anew somewhere else since, and noted that.
++            runCatching { synchronized(v.opLock) { if (origin(v, code)?.let { v.find(it) }?.blob == e.blob) note(v, code, e) } }
+             return e
+         }
+         throw IOException("The file is moved again and again")
+diff --git a/app/src/main/java/com/tjshea/vault/core/Vault.kt b/app/src/main/java/com/tjshea/vault/core/Vault.kt
+index 4c79390..ec835d2 100644
+--- a/app/src/main/java/com/tjshea/vault/core/Vault.kt
++++ b/app/src/main/java/com/tjshea/vault/core/Vault.kt
+@@ -678,8 +678,8 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
+      * stored under the name [blob]; [ready] is called when it is on the disk, just before it takes over (an error there keeps the old one, and
+      * the new one goes). An [ElsewhereException] when the file went elsewhere in the meantime.
+      */
+-    fun save(o: Origin, input: InputStream, size: Long, modified: Long, blob: String = newBlobName(), ready: () -> Unit = {}): Entry {
+-        val old = find(o) ?: return importStream(parentOf(o.path), o.path.substringAfterLast('/'), input, size, modified, into = o.box, blob = blob)
++    fun save(o: Origin, input: InputStream, size: Long, modified: Long, blob: String = newBlobName(), there: Boolean = false, ready: () -> Unit = {}): Entry {
++        val old = find(o) ?: if (there) throw ElsewhereException() else return importStream(parentOf(o.path), o.path.substringAfterLast('/'), input, size, modified, into = o.box, blob = blob)
+         return replace(old, input, size, modified, {}, { false }, blob, ready)
+     }
+ 
+@@ -1518,6 +1518,11 @@ class Vault private constructor(val store: BlobStore, val keys: VaultKeys, inter
+         }
+         if (!remove) { put(ne); return null }
+         return synchronized(opLock) {
++            // Its encrypted folder was locked in this moment: an address another app has for the file could not go with it. It stays where it was.
++            if (f.box?.isOpen == false || ne.box?.isOpen == false) {
++                if (ne.box != null) boxes.drop(ne.box, ne.blob!!) else runCatching { store.delete(ne.blob!!) }
++                throw CancelledException()
++            }
+             val saved = synchronized(lock) {
+                 byPath[f.path]?.takeIf { it.blob != f.blob && it.blob != null && !it.isDir && byPath.values.none { x -> x.blob == f.blob } }
+             }
