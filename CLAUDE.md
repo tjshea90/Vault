@@ -43,10 +43,9 @@ the GitHub Release. Separate from the novig / Vigilant projects; nothing here to
   files are tried (app and PC tool) and the `.vk` rewritten. Setup refuses Android/data|obb|media and `.data`, and
   asks before switching away from a set-up vault.
 - File-manager access: `VaultProvider` (DocumentsProvider), roots only while unlocked; reads through
-  `openProxyFileDescriptor` (seekable, never written out unscrambled).
-  Saves from other apps (1.1.1): only modes "w"/"wt" (whole new copy; "rw"/"a" refused), on their own thread,
-  committed only when the writer closed cleanly (`checkError`), never an empty save over a file with content. A
-  short read is an error, never a quiet end. Vault's own pickers pass EXTRA_EXCLUDE_SELF and `Transfers` refuses
+  `openProxyFileDescriptor` (seekable, never written out unscrambled). New, empty and very big files saved through Android's
+  picker come in through a pipe on their own thread, committed only when the writer closed cleanly (`checkError`), never an
+  empty save over a file with content; every other write goes the way below. A short read is an error, never a quiet end. Vault's own pickers pass EXTRA_EXCLUDE_SELF and `Transfers` refuses
   its authority as a source or destination.
 - Clean when closed (1.2.0, Tj 2026-12-27; `research/CLEAN_CLOSE_2026-12-27.md`): nothing about the vault's files is
   written outside the vault. Previews live in memory only (`Thumbs`: bounded, dropped at lock). Other apps get
@@ -60,6 +59,14 @@ the GitHub Release. Separate from the novig / Vigilant projects; nothing here to
 - Default apps (1.2.0, `DefaultApps.kt`): one choice per kind of file, kept as component + label. Endings Android 10 does
   not know as videos are in its own list. Only kinds that are looked at (videos, music, pictures, PDF, books) are left out
   of the recent apps: Android closes such a task by itself, which would lose typed text in an editor.
+- Editing in other apps (1.4.0, Tj 2026-12-30: "open and edit files then save them just like I can on a regular file manager"; design, findings and limits:
+  `research/EDIT_AND_SAVE_2026-12-30.md`). `Edits.kt`: the other app writes to a real file in `cacheDir` whose name is removed at once; stored only after a clean
+  close (or 5 s of quiet in a file kept open), else next to the file. `core/SaveBox.kt`: a note per edited file (public key open, the rest sealed) and the saves that come
+  while Vault is locked, encrypted. Rules to keep: the old stored file goes only after the new one is synced and read back; an older save never replaces a newer one; the
+  address of a file goes with it whenever Vault stores it anew (`Vault.onStoredAnew`), and never leads to another file that has its old name; what belongs to an
+  encrypted folder waits for that folder, never lands in a normal one; no file name in a log line or a message over another app; `VaultApp.app` is set in `attachBaseContext`.
+  Lock order: `Edits.STORE`, `Vault.opLock`, `SaveBox`, `Vault.lock`; never wait for `STORE` on the main thread. Before a change here is released: `tools/editcheck` and
+  `tools/providercheck` (random orders with kills and a full disk, real threads), the device tests `EditTest`, and the end-to-end part `edit`.
 - Encrypted folders (1.3.0, Tj 2026-12-28: "selected folders only to have their own password and strong encryption, but no
   compression ... The rest ... should behave normally as they already do with no changes"; design, format, limits and reviews:
   `research/ENCRYPTED_FOLDERS_2026-12-28.md`). In the code such a folder is a "box" (`core/Boxes.kt`, `BoxFormat.kt`, `Scrypt.kt`;
@@ -86,6 +93,7 @@ the GitHub Release. Separate from the novig / Vigilant projects; nothing here to
 
 ## Checks without an Android SDK (this container cannot download it)
 - `cd tools/localcheck && gradle -q test` — the core and its tests on the JVM.
+- `cd tools/editcheck && gradle -q test && bash random.sh 300`, `cd tools/providercheck && gradle -q test --tests '*ProviderTest*'` — files edited in other apps.
 - `cd tools/androidcheck && gradle -q compileKotlin compileDeviceTestKotlin` — type-checks all Android code and the on-device tests against Android 16's API.
 
 ## Handoff

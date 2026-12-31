@@ -14,8 +14,9 @@ file manager, and keeps what is inside out of sight of guests, the gallery and o
   their start or end), and it costs almost nothing: the tablet unscrambles at most 1.25 MB per file and reads the
   rest as it is. The goal is hiding from file managers, the gallery and guests, not strong encryption: someone
   with a computer and skill could read the middle of a large file. For strong encryption see "Encrypted folders".
-- Opening a file reads it through Vault, which unscrambles on the fly: nothing is ever written out in the clear.
-  When Vault locks, an app it opened a file in can read no more of it.
+- Opening a file reads it through Vault, which unscrambles on the fly: nothing is written out in the clear to look at a file.
+  When Vault locks, an app it opened a file in can read no more of it. Only a file that is being **edited** is different, see
+  "Editing files in other apps".
 - Files saved by 1.0.3 and 1.0.4 still open. They are re-stored in the light format in the background, one at a
   time (new copy written and checked first, then the old one removed), so they open as fast as new ones.
 - **Nothing is left behind (1.2.0).** Previews are kept in memory only and are gone when Vault locks. Closing Vault or
@@ -47,6 +48,21 @@ names. Everything outside such folders stays exactly as described above.
 - Encrypting a folder writes each file anew and checks it before the old copy goes; stopped or cut off at any moment, it
   goes on when you open the folder the next time. Moving files in or out of it does the same, so big films take a while.
 - On a computer, the recovery tool asks for each folder's password (or `--passwords FILE`, one per line).
+
+## Editing files in other apps (1.4.0)
+Long-press a file > ⋮ > **Open with…** (or the arrow at the top right of Vault's viewer), pick an app that edits it, change it, and press Save there.
+The new version is in Vault at once, under the same name. Text, Word, Excel and the like, PDFs, pictures and all other files can be edited; films,
+music and e-books stay read only.
+- **The old version stays until the new one is stored and checked.** An app that crashes, gives up, writes nothing or meets a full disk never
+  empties or damages a file. What it had written until then is put next to it as "name (unfinished save)".
+- **If Vault locks while you edit** (the screen turned off, or Android closed it), Save still works: the new version is kept encrypted and goes into
+  the vault when you type your PIN the next time (for an encrypted folder: when you open that folder).
+- **If two apps save the same file,** the last save counts, and a version made from older content is put next to it as "name (other save)".
+- **Close the file in the other app before you swipe Vault away.** An app that keeps a file open (many PDF and drawing apps do) is ended by Android together
+  with Vault, and what it changed in the last seconds can be lost. Vault tells you the next time you open it.
+- **Some apps can only save a separate copy** (many galleries, Google Photos). That copy lands outside Vault, as with any file manager.
+- While a file is being edited, a working copy without a name lies in Vault's own private storage, where no other app or file manager can find it. It is gone when
+  the other app closes the file. The editor itself keeps showing the file until you close it: whoever finds it open can read and change that one file.
 
 ## Keeping files safe
 - Every copy (into the vault, out of it, inside it) is written under a hidden temporary name, read back and
@@ -85,10 +101,11 @@ names. Everything outside such folders stays exactly as described above.
   documents, books, archives, other) what a tap opens it with: Vault's own viewer, "Ask me each time" or an app, for
   example VLC for all videos. **Open with** still asks each time.
 - **From other apps:** while Vault is unlocked, the system file picker and Files app show a **Vault** place. Other apps can open
-  files there and save whole new versions; a save that fails or writes nothing keeps the old copy.
+  files there, edit them and save them back; a save that fails or writes nothing keeps the old copy.
 - **Lock:** a PIN. Vault locks when the screen turns off, and when you leave it (right away by default; up to
   15 minutes in Settings). Closing it or swiping it away always locks at once. If you only go to another app, it does
-  not lock while a movie or document it opened is still in use; after closing or locking, that app can read no more.
+  not lock while a movie or document it opened is still in use; after closing or locking, that app can read no more (but still
+  save what you edited, see above).
 
 ## Building
 GitHub Actions builds every push: unit tests (including scramble, wipe, restore with the code only), the computer
