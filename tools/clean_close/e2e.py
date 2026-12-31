@@ -1200,6 +1200,7 @@ def real_editors():
         if not os.path.isfile(f"{WORK}/{apk}"): notes.append(f"{apk}: not there to be tried"); continue
         say(f"--- {apk}")
         say(adb("install", "-r", "-g", f"{WORK}/{apk}", timeout=300).strip()[-60:])
+        if pkg: sh(f"appops set {pkg} MANAGE_EXTERNAL_STORAGE allow")  # what it asks for first on newer Androids
         was = out_of_the_vault().get(name)
         start(); time.sleep(1)
         if roots() == 0: pin(); opened(); time.sleep(1)
