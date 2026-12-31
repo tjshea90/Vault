@@ -62,7 +62,7 @@ jobs:
           sudo apt-get install -y -q ffmpeg >/dev/null
           pip install --quiet cryptography
       - name: Real editors from F-Droid
-        if: matrix.part == 'edit'
+        if: startsWith(matrix.part, 'edit')
         run: |
           get() { V=$(curl -fsSL "https://f-droid.org/api/v1/packages/$1" | python3 -c 'import json,sys;print(json.load(sys.stdin)["suggestedVersionCode"])') && curl -fsSL -o "work/$2" "https://f-droid.org/repo/$1_$V.apk" && echo "$1 $V"; }
           get net.gsantner.markor markor.apk || echo "no Markor"
@@ -87,7 +87,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
             ${{ matrix.api == 29 && 'bash tools/emulator_heap.sh' || 'echo "Android 16 has a real limit of its own"' }}
-            python3 tools/clean_close/e2e.py work/${{ matrix.part == 'edit' && 'old130' || (matrix.part == 'boxes' || matrix.part == 'first') && 'old120' || 'old' }}.apk work/new.apk work/vlc.apk work ${{ matrix.part }}
+            python3 tools/clean_close/e2e.py work/${{ startsWith(matrix.part, 'edit') && 'old130' || (matrix.part == 'boxes' || matrix.part == 'first') && 'old120' || 'old' }}.apk work/new.apk work/vlc.apk work ${{ matrix.part }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

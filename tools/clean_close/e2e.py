@@ -12,7 +12,8 @@ already), kill (kills at random moments, moves cut off, restart, everything out 
 folders: OLD.apk is the version before them; the update, speed, encrypting with kills in the middle, a film from one in
 VLC, what is left on the device, everything out again with the code and the password), edit (files opened, changed and
 saved in other apps: the stand-in editor of the test APK, WORKDIR/editor.apk, and real ones from F-Droid, WORKDIR/markor.apk and
-the like; OLD.apk is the version before, 1.3.0; with Vault locked and killed meanwhile). None: all but boxes and edit.
+the like; OLD.apk is the version before, 1.3.0; with Vault locked and killed meanwhile), editors (only the real ones), editspeed (start, open, memory
+and idle against 1.3.0). None: use, vlc and kill.
 """
 import io, os, random, re, subprocess, sys, tarfile, time, zipfile
 import faulthandler, threading
@@ -1145,7 +1146,7 @@ def edit():
     start(); time.sleep(1); sh("input keyevent 4"); time.sleep(0.5)
 
     say("--- Vault swiped away while an app has a file open and has just changed it")
-    up_to(f"{MARK} letter.txt"); open_with(f"{MARK} letter.txt", "Test editor"); time.sleep(2)
+    go(f"{MARK} papers"); open_with(f"{MARK} letter.txt", "Test editor"); time.sleep(2)
     ed = pid(EDITOR)
     order("hold", "HEAR", at=len(MARK) + 1); swiped = recents_swipe("Vault"); time.sleep(2)
     say(f"      swiped {swiped}; Vault's process {pid() or 'gone'}, the editor's {'still there' if pid(EDITOR) == ed else 'ended by Android'}")
@@ -1188,7 +1189,6 @@ def edit():
         last = got
     notes.append(f"Vault killed at a random moment of {hits} saves; {kept} times the save waited for the PIN")
     say(notes[-1])
-    real_editors()
     sh("input keyevent 3"); time.sleep(1)
     left = [f for f in app_files() if "/cache/" in f]
     check(not left, f"nothing left in the cache {left}")
@@ -1280,12 +1280,18 @@ def main():
         crash = [l for l in adb("logcat", "-b", "crash", "-d").splitlines() if PKG in l]
         check(not crash, f"no crash {crash[:3]}")
         return
-    if PART == "edit":
+    if PART in ("edit", "editors"):
         start(); pin(); opened(); time.sleep(1); sh("input keyevent 3"); time.sleep(1)
         updated()
-        edit()
+        edit() if PART == "edit" else real_editors()
         crash = [l for l in adb("logcat", "-b", "crash", "-d").splitlines() if PKG in l and EDITOR not in l]
         check(not crash, f"no crash {crash[:3]}")
+        return
+    if PART == "editspeed":  # what those who never edit notice of 1.4.0: nothing
+        start(); pin(); opened(); time.sleep(1); sh("input keyevent 3"); time.sleep(1)
+        measure("the version before")
+        updated()
+        measure("the new version")
         return
     if PART in ("", "use"): used()
     updated()
