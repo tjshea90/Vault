@@ -1,5 +1,7 @@
 # HANDOFF — Vault (read this first, then CHECKPOINT.md)
 
+**Before any audit, code change or build: read [`TABLET_SPEC.md`](TABLET_SPEC.md), the measured hardware and Android limits of the tablet.** This tablet is the only device the app is for.
+
 The entry point for a Claude session or account with no context. Rule: `CLAUDE.md`, "Cut-off handoff rule".
 Keep this file true at every push; `CHECKPOINT.md` keeps the full list of what is done and released.
 
