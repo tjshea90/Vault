@@ -5,18 +5,26 @@
 The entry point for a Claude session or account with no context. Rule: `CLAUDE.md`, "Cut-off handoff rule".
 Keep this file true at every push; `CHECKPOINT.md` keeps the full list of what is done and released.
 
-## In progress: open, edit and save files in other apps (for v1.4.0, begun 2026-12-30)
-Work branch `claude/vault-edit-and-save-o0brx1`. Design, decisions, steps and results: `research/EDIT_AND_SAVE_2026-12-30.md`; its list "Steps" says what is
-done and what comes next. Nothing of it is on `main` or released yet.
+## Last job: open, edit and save files in other apps, for v1.4.0 (2026-12-31)
+Work branch `claude/vault-edit-and-save-o0brx1`. Design, decisions, limits, reviews, test results and speeds: `research/EDIT_AND_SAVE_2026-12-30.md`; its list "Steps" says what is
+done and what comes next. **Not released yet: see "Next" at the end of this section.**
 
 Tj's order, word for word (2026-12-30): "For vault app, I want to be able to open and edit files then save them just like I can on a regular file manager. This won't with with
 vault currently. Is this possible to build" and, after hearing that the old version stays until the new one is fully saved and checked, and that editors which only save a separate copy still put it outside Vault:
 "Yes, build it".
 
 What must hold: no save, whole, cut off or failed, ever empties or damages a file; the old version goes only after the new one is stored and checked; saving works also after Vault locked
-or was killed meanwhile; no readable copy is left behind; films, music and everything only looked at open exactly as before; no more battery or memory.
+or was killed meanwhile; no readable copy is left behind; films, music and everything only looked at open as before; no more battery or memory.
 
-## Last job: encrypted folders with their own passwords, released as v1.3.0 (2026-12-29)
+- **Done:** all of it. Three independent reviews (two of the first version, one of the fixes). Final code: 183 JVM tests of the core, 28 of the editing part, 9 of the provider, thousands of random orders; 74 device
+  tests on Android 10; the end-to-end parts on Android 10 and 16 (update from 1.3.0, real editors, 44 kills around saves). Which part ran on which Android: the research file, "Test results".
+- **Not tested:** Tj's own tablet, phone and vault; an SD card; Collabora Office, Xodo and other editors from the Play Store (their ways of saving were read up and copied by a stand-in editor).
+- **Known limits:** an app that keeps a file open (most PDF apps) loses up to the last 5 seconds when Vault is swiped out of the recent apps right after a change, because Android ends it together with Vault: close the file there first. Vault
+  says at the next unlock which file it was. Not built, Tj's choice: a notification that stays while a file is open for editing would prevent that.
+- **Next:** (1) the end-to-end runs 30 and 32 to 35 (workflow "Clean close, end to end", on the work branch) must be green; (2) write their results into the research file; (3) merge the work branch into `main`, wait for
+  main's run to end; (4) start "Build, test, release" on `main` with version 1.4.0; (5) check the release (certificate CN=Vault, versionCode above 74), write it here and into CHECKPOINT.md with [skip ci].
+
+## The job before: encrypted folders with their own passwords, released as v1.3.0 (2026-12-29)
 Work branch `claude/vault-encrypted-folders`, merged into `main` (0bccd75). Design, format, limits, reviews, test results and speeds:
 `research/ENCRYPTED_FOLDERS_2026-12-28.md`.
 
@@ -38,7 +46,7 @@ byte for byte and in behaviour as in 1.2.0. Before the release: prove that, meas
 - **Builds:** free while the repo is public. As a private one it shares about 2,000 free minutes a month with Tj's other private repos; December's ran out on 2026-12-29 (UTC). One release costs about 20, all
   end-to-end parts on both Androids 150 to 250.
 
-## The job before: "clean when closed" and default apps, released as v1.2.0 (2026-12-28)
+## Earlier: "clean when closed" and default apps, released as v1.2.0 (2026-12-28)
 Work branch `claude/vault-clean-close-default-apps`, merged into `main`. Traces, decisions, reviews and all test results:
 `research/CLEAN_CLOSE_2026-12-27.md`.
 

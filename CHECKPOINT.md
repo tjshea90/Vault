@@ -52,11 +52,17 @@
   `research/ENCRYPTED_FOLDERS_2026-12-28.md`. New: `core/Boxes.kt`, `BoxFormat.kt`, `Scrypt.kt`, `EncryptedFolders.kt`, tests `Box*Test`, `EncryptedFoldersTest`,
   end-to-end part `boxes`.
 
+- 1.4.0 (NOT RELEASED YET, see HANDOFF.md; Tj, 2026-12-30: "I want to be able to open and edit files then save them just like I can on a regular file manager"): files opened from Vault in another app can be changed there and saved back
+  into Vault. The other app works in a copy without a name in Vault's private storage; only when it is done is the new version stored, checked and put in the old one's place, so a save that is cut off never empties or damages a
+  file. Saves that come while Vault is locked or closed are kept encrypted and go in at the next PIN. Works in encrypted folders too. Films, music and e-books stay read only. Three independent reviews. Design, limits, reviews, tests and speeds:
+  `research/EDIT_AND_SAVE_2026-12-30.md`. New: `Edits.kt`, `core/SaveBox.kt`, tests `SaveTest`, `SaveCutTest`, `SaveFollowTest`, `EditTest`, benches `tools/editcheck` and `tools/providercheck`, end-to-end parts `edit`, `editors`, `editspeed`.
+
 ## Open
 - Signing: permanent key in signing/ from version 1.0.1. 1.0.0 used a throwaway key, so moving to 1.0.1 needs one uninstall.
 - Unverified: whether File Manager+ lists third-party storage providers; FM+ shares cannot delete the original (the app says so).
 
 ## Next
+- Tj installs 1.4.0 over 1.3.0 and tries it with an unimportant text file first: long press, "Open with…", an editor, change, save, back in Vault. Of interest: which editors Tj uses, and whether each saves back.
 - Tj installs 1.3.0 over 1.2.0, tries an encrypted folder with a few unimportant files first, then with a copy of the important ones kept elsewhere. Of interest from the
   tablet: how long "One moment" takes at a password, and the speeds in Settings > About this vault.
 - From 1.2.0, still to check: picks VLC under Settings > Default apps > Videos, plays a video, swipes Vault away and sees that
@@ -65,4 +71,4 @@
   folder into the vault folder with File Manager+ and reopen; delete a few selected files and see their names listed.
 - Unverified on the real tablet: File Manager+'s own picker paths (pathOfUri), real speed on the MT8168, rename on
   its real storage (falls back to copying if it fails). Known, not fixed (no loss): a save from another app into the
-  Vault place is confirmed to that app before Vault has finished storing it.
+  Vault place is confirmed to that app before Vault has finished storing it (since 1.4.0 that app sees its new version all the same).
