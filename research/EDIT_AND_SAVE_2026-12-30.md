@@ -71,6 +71,7 @@ keeps its card, and one that only shows them (`ACTION_VIEW`) has none, as since 
 - `no_backup/edits/going/`: an empty mark for as long as something an app wrote is not stored. One left by an earlier run means that Vault was ended in the middle; Vault says so once, at the next unlock.
 - `VaultApp.app` is set in `attachBaseContext`: Android lets the provider answer before `onCreate`, exactly when an editor saves to a Vault that is not running.
 - `d:` addresses (Android's picker): new, empty and very big files still come through the pipe as before 1.4.0; everything else through a working copy.
+- Picture editors opened with "Open with" are told to save to the same place (`MediaStore.EXTRA_OUTPUT`, as galleries do): without it Fossify Paint asked where to save, and the picture ended up outside Vault (seen in the end-to-end run 32).
 - Android's own "just once / always" list for documents stays as it was; only Vault's "Open with" list has the editing apps added.
 
 ## Thrown away

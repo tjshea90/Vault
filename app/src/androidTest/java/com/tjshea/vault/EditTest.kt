@@ -436,6 +436,10 @@ class EditTest {
                 val look = first == Intent.ACTION_EDIT
                 assertEquals(name, if (look) hidden else 0, both.first { it.action == Intent.ACTION_VIEW }.flags and hidden)
                 assertEquals(name, 0, both.first { it.action == Intent.ACTION_EDIT }.flags and hidden)
+                // An app that changes pictures is told to save to the same place; without that it asks where.
+                val to = android.provider.MediaStore.EXTRA_OUTPUT
+                assertEquals(name, if (name == "a.png") t.data else null, both.first { it.action == Intent.ACTION_EDIT }.getParcelableExtra<android.net.Uri>(to))
+                assertFalse(name, both.first { it.action == Intent.ACTION_VIEW }.hasExtra(to))
             }
             // A default app is asked to show the file, also one that can edit; of a picture only looked at no card is left. It may save all the same.
             for ((g, name, flags) in listOf(Triple(DefaultApps.Group.IMAGE, "a.png", hidden), Triple(DefaultApps.Group.TEXT, "a.txt", 0))) {

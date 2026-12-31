@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.net.Uri
+import android.provider.MediaStore
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
@@ -140,10 +141,13 @@ object DefaultApps {
     private fun intentFor(e: Entry, type: String, edit: Boolean = false): Intent? {
         val v = VaultApp.app.vault ?: return null
         val g = groupOf(e.name)
-        return Intent(if (edit) Intent.ACTION_EDIT else Intent.ACTION_VIEW).setDataAndType(VaultProvider.addressFor(v, e, g.edit), type)
+        val address = VaultProvider.addressFor(v, e, g.edit)
+        return Intent(if (edit) Intent.ACTION_EDIT else Intent.ACTION_VIEW).setDataAndType(address, type)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             .addFlags(if (g.edit) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
             .addFlags(if (g.look && !edit) Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or Intent.FLAG_ACTIVITY_MULTIPLE_TASK else 0)
+            // Without this, apps that change pictures (Fossify Paint, for one) ask where to save, and the picture ends up outside Vault.
+            .apply { if (edit && g == Group.IMAGE) putExtra(MediaStore.EXTRA_OUTPUT, address) }
     }
 
     private fun launch(a: Activity, i: Intent, e: Entry) {
