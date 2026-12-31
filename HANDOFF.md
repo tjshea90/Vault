@@ -21,8 +21,8 @@ or was killed meanwhile; no readable copy is left behind; films, music and every
 - **Not tested:** Tj's own tablet, phone and vault; an SD card; Collabora Office, Xodo and other editors from the Play Store (their ways of saving were read up and copied by a stand-in editor).
 - **Known limits:** an app that keeps a file open (most PDF apps) loses up to the last 5 seconds when Vault is swiped out of the recent apps right after a change, because Android ends it together with Vault: close the file there first. Vault
   says at the next unlock which file it was. Not built, Tj's choice: a notification that stays while a file is open for editing would prevent that.
-- **Next:** (1) the end-to-end runs 30 and 32 to 35 (workflow "Clean close, end to end", on the work branch) must be green; (2) write their results into the research file; (3) merge the work branch into `main`, wait for
-  main's run to end; (4) start "Build, test, release" on `main` with version 1.4.0; (5) check the release (certificate CN=Vault, versionCode above 74), write it here and into CHECKPOINT.md with [skip ci].
+- **Next:** the work branch is merged into `main`. (1) `main`'s run must be green; (2) start "Build, test, release" on `main` with version 1.4.0; (3) check the release (certificate CN=Vault, versionCode above 74),
+  write it here and into CHECKPOINT.md with [skip ci], after the run has ended.
 
 ## The job before: encrypted folders with their own passwords, released as v1.3.0 (2026-12-29)
 Work branch `claude/vault-encrypted-folders`, merged into `main` (0bccd75). Design, format, limits, reviews, test results and speeds:

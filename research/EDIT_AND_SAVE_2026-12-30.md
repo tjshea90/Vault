@@ -8,10 +8,11 @@ Tj's order: see `HANDOFF.md` (2026-12-30). This file: facts, design, decisions, 
 - [x] App: `Edits.kt` (working copies, storing back), provider, open/edit intents, viewer shows the new version, lock and unlock
 - [x] Device tests with a stand-in editor in another process (`EditTest`, `TestEditorActivity`): green on Android 10 and 16 (results below); run them with
       `gh api -X POST repos/tjshea90/Vault/actions/workflows/build.yml/dispatches -f ref=<branch> -f 'inputs[tests]=EditTest DataSafetyDeviceTest'` (and `-f 'inputs[api]=36'`)
-- [ ] End-to-end part `edit` with real editors (`tools/clean_close/e2e.py`), with kills, and updated from v1.3.0
+- [x] End-to-end part `edit` with real editors (`tools/clean_close/e2e.py`), with kills, and updated from v1.3.0
 - [x] Three independent reviews: two of the first version (faaa384), one of the fixes (7601c74). All they wrote is in `research/edit_and_save_reviews/`; what became of each finding is below
-- [ ] Compare with 1.3.0: start, open, memory, idle; all older tests green on Android 10 and 16
-- [ ] README, CLAUDE.md, CHECKPOINT, HANDOFF; merge to `main`; release 1.4.0; check that it installs over 1.3.0
+- [x] Compare with 1.3.0: start, open, memory, idle; all older tests green on Android 10 and 16
+- [x] README, CLAUDE.md, CHECKPOINT, HANDOFF
+- [ ] Merge to `main`, its run green; release 1.4.0 (`HANDOFF.md`, "Next"); check the release
 
 Local checks in a cloud session: Maven Central may answer 429; see the note in `research/ENCRYPTED_FOLDERS_2026-12-28.md` (for `tools/androidcheck` the
 mirror must also stand first in `pluginManagement`).
@@ -123,12 +124,12 @@ Signed release APK unless it says otherwise. "Runs" are those of the two workflo
 |---|---|---|
 | JVM: core 183, editing part 28, provider 9 tests | all pass | same code |
 | JVM: random orders of saving, crashing, locking, moving, kills, full disk | 3 x 250 with the final code, 0 wrong (before the last fixes 3 x 2500); threads: 1641 whole and 1288 in-place saves, 0 wrong | same code |
-| Device tests (debug build) | run 82: all 74 (8 classes and the pictures); run 80: `EditTest` 16, `DataSafetyDeviceTest` 7 | run 81: `EditTest` 16, `DataSafetyDeviceTest` 7 |
-| `edit`: updated from 1.3.0, a stand-in editor in an app of its own: open, change, save, save while locked, to a killed Vault (30 in a row), editor killed in the middle, swiped away, 14 kills around a save | run 29: all pass | RUN36EDIT |
-| `editors`: Markor (text), Fossify Paint (drawing) from F-Droid | RUN29EDITORS | RUN36EDITORS |
+| Device tests (debug build) | run 82: all 74 (8 classes and the pictures); run 83, final code: `EditTest`, `CleanCloseTest`, `TapToOpenTest`; run 80: `EditTest` 16, `DataSafetyDeviceTest` 7 | run 81: `EditTest` 16, `DataSafetyDeviceTest` 7 |
+| `edit`: updated from 1.3.0, a stand-in editor in an app of its own: open, change, save, save while locked, to a killed Vault (30 in a row), editor killed in the middle, swiped away, 14 kills around a save | run 29: all pass | run 33: all pass (before the hint to picture editors was added) |
+| `editors`: Markor (text), Fossify Paint (drawing) from F-Droid | run 36: both save back into the vault (run 32, before the hint where to save: Paint did not) | run 36: Paint saves back; Markor wanted a permission first, which the test did not give (run 37: the same with it) |
 | `editspeed`: 1.3.0 against 1.4.0 | run 29, below | not run |
-| `boxes`: encrypted folders, kills while encrypting | run 30: all pass | RUN36BOXES |
-| `use`, `vlc`, `kill`: the tests of 1.2.0 | runs 30, 31: all pass | RUN36OLD |
+| `boxes`: encrypted folders, kills while encrypting | run 30: all pass | run 35: all pass |
+| `use`, `vlc`, `kill`: the tests of 1.2.0 | runs 30, 31: all pass | runs 34, 35: all pass |
 
 Speed against 1.3.0 (Android 10, updated on the same emulator, middle of 13 starts and 4 rounds):
 
